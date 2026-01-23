@@ -128,7 +128,7 @@ export function ClicksChart({ data: propData, loading: propLoading = false, peri
                     className="relative flex-1 group"
                   >
                     <div
-                      className="w-full rounded-t-sm bg-primary/80 hover:bg-primary transition-colors cursor-pointer"
+                      className="w-full rounded-t-sm bg-orange-500/80 hover:bg-orange-500 transition-colors cursor-pointer"
                       style={{ height: '100%' }}
                     >
                       {/* Tooltip */}

@@ -81,13 +81,24 @@ function VerifyEmailContent() {
   };
 
   return (
-    <div className="bg-white rounded-lg shadow-xl p-8">
-      <div className="text-center">
+    <div className="relative bg-white dark:bg-gray-900 rounded-2xl shadow-2xl p-8 border border-gray-100 dark:border-gray-800 overflow-hidden backdrop-blur-sm">
+      {/* Dynamic background based on status */}
+      {status === 'verifying' && (
+        <div className="absolute inset-0 bg-gradient-to-br from-blue-50 to-indigo-50 dark:from-blue-950/20 dark:to-indigo-950/20 pointer-events-none" />
+      )}
+      {status === 'success' && (
+        <div className="absolute inset-0 bg-gradient-to-br from-green-50 to-emerald-50 dark:from-green-950/20 dark:to-emerald-950/20 pointer-events-none" />
+      )}
+      {status === 'error' && (
+        <div className="absolute inset-0 bg-gradient-to-br from-red-50 to-rose-50 dark:from-red-950/20 dark:to-rose-950/20 pointer-events-none" />
+      )}
+
+      <div className="relative z-10 text-center">
         {status === 'verifying' && (
           <div>
-            <div className="mx-auto flex items-center justify-center h-16 w-16 rounded-full bg-blue-100 mb-4">
+            <div className="mx-auto flex items-center justify-center h-20 w-20 rounded-full bg-gradient-to-br from-blue-500 to-indigo-600 mb-6 shadow-lg shadow-blue-500/30">
               <svg
-                className="animate-spin h-8 w-8 text-blue-600"
+                className="animate-spin h-10 w-10 text-white"
                 xmlns="http://www.w3.org/2000/svg"
                 fill="none"
                 viewBox="0 0 24 24"
@@ -107,10 +118,10 @@ function VerifyEmailContent() {
                 ></path>
               </svg>
             </div>
-            <h2 className="text-2xl font-bold text-gray-900 mb-2">
+            <h2 className="text-3xl font-black text-gray-900 dark:text-white mb-3">
               Verifying your email
             </h2>
-            <p className="text-gray-600">
+            <p className="text-base text-gray-600 dark:text-gray-400 font-medium">
               Please wait while we verify your email address...
             </p>
           </div>
@@ -118,9 +129,9 @@ function VerifyEmailContent() {
 
         {status === 'success' && (
           <div>
-            <div className="mx-auto flex items-center justify-center h-16 w-16 rounded-full bg-green-100 mb-4">
+            <div className="mx-auto flex items-center justify-center h-20 w-20 rounded-full bg-gradient-to-br from-green-500 to-emerald-600 mb-6 shadow-lg shadow-green-500/30 animate-bounce">
               <svg
-                className="h-8 w-8 text-green-600"
+                className="h-10 w-10 text-white"
                 fill="none"
                 stroke="currentColor"
                 viewBox="0 0 24 24"
@@ -128,23 +139,26 @@ function VerifyEmailContent() {
                 <path
                   strokeLinecap="round"
                   strokeLinejoin="round"
-                  strokeWidth={2}
+                  strokeWidth={3}
                   d="M5 13l4 4L19 7"
                 />
               </svg>
             </div>
-            <h2 className="text-2xl font-bold text-gray-900 mb-2">
+            <h2 className="text-3xl font-black text-gray-900 dark:text-white mb-3">
               Email verified successfully!
             </h2>
-            <p className="text-gray-600 mb-6">
+            <p className="text-base text-gray-700 dark:text-gray-300 mb-6">
               Your email has been verified. You can now log in to your account.
             </p>
-            <Alert variant="success">
+            <Alert variant="success" className="mb-6">
               Redirecting to login page in 3 seconds...
             </Alert>
             <div className="mt-6">
               <Link href="/login?verified=true">
-                <Button variant="default" size="lg">
+                <Button
+                  size="lg"
+                  className="bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-semibold shadow-lg shadow-orange-500/30 hover:shadow-xl hover:shadow-orange-500/40 transition-all duration-300"
+                >
                   Go to Login
                 </Button>
               </Link>
@@ -154,9 +168,9 @@ function VerifyEmailContent() {
 
         {status === 'error' && (
           <div>
-            <div className="mx-auto flex items-center justify-center h-16 w-16 rounded-full bg-red-100 mb-4">
+            <div className="mx-auto flex items-center justify-center h-20 w-20 rounded-full bg-gradient-to-br from-red-500 to-rose-600 mb-6 shadow-lg shadow-red-500/30">
               <svg
-                className="h-8 w-8 text-red-600"
+                className="h-10 w-10 text-white"
                 fill="none"
                 stroke="currentColor"
                 viewBox="0 0 24 24"
@@ -164,15 +178,15 @@ function VerifyEmailContent() {
                 <path
                   strokeLinecap="round"
                   strokeLinejoin="round"
-                  strokeWidth={2}
+                  strokeWidth={3}
                   d="M6 18L18 6M6 6l12 12"
                 />
               </svg>
             </div>
-            <h2 className="text-2xl font-bold text-gray-900 mb-2">
+            <h2 className="text-3xl font-black text-gray-900 dark:text-white mb-3">
               Verification failed
             </h2>
-            <p className="text-gray-600 mb-6">{errorMessage}</p>
+            <p className="text-base text-gray-700 dark:text-gray-300 mb-6">{errorMessage}</p>
 
             {resendSuccess && (
               <Alert variant="success" className="mb-6">
@@ -182,18 +196,17 @@ function VerifyEmailContent() {
 
             <div className="space-y-3">
               <Button
-                variant="default"
                 size="lg"
                 onClick={handleResendVerification}
                 isLoading={isResending}
-                className="w-full"
+                className="w-full h-12 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-semibold shadow-lg shadow-orange-500/30 hover:shadow-xl hover:shadow-orange-500/40 transition-all duration-300"
               >
                 Resend verification email
               </Button>
-              <Link href="/login">
-                <Button variant="outline" size="lg" className="w-full">
+              <Link href="/login" className="block">
+                <button className="w-full h-12 px-4 bg-white dark:bg-gray-800 border-2 border-gray-200 dark:border-gray-700 rounded-lg font-medium text-gray-700 dark:text-gray-300 hover:border-orange-300 dark:hover:border-orange-600 hover:shadow-md transition-all duration-200">
                   Back to Login
-                </Button>
+                </button>
               </Link>
             </div>
           </div>

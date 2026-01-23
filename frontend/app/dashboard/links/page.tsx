@@ -1,7 +1,15 @@
 'use client';
 
 import React from 'react';
-import { Plus, Upload, RefreshCw, AlertCircle } from 'lucide-react';
+import {
+  Plus,
+  Upload,
+  RefreshCw,
+  AlertCircle,
+  Link as LinkIcon,
+  TrendingUp,
+  MousePointerClick,
+} from 'lucide-react';
 import { Button } from '@/components/ui';
 import { LinksTable } from '@/components/links/LinksTable';
 import { FilterToolbar } from '@/components/links/FilterToolbar';
@@ -23,6 +31,7 @@ import {
 import type { Link, LinkFilters } from '@/types';
 import { useLinkStore } from '@/stores/link-store';
 import { toast } from 'sonner';
+import { announceToScreenReader } from '@/lib/accessibility';
 
 // Use the backend URL for short links (where redirects are handled)
 // Falls back to environment variable or default backend URL
@@ -52,6 +61,14 @@ export default function LinksPage() {
       toast.error(errorMessage);
     }
   }, [error]);
+
+  // Announce content loaded to screen readers
+  React.useEffect(() => {
+    if (!isLoading && data) {
+      const linkCount = data.data?.length || 0;
+      announceToScreenReader(`${linkCount} link${linkCount !== 1 ? 's' : ''} loaded`);
+    }
+  }, [isLoading, data]);
 
   // Mutations
   const bulkDeleteMutation = useBulkDeleteLinks();
@@ -207,7 +224,10 @@ export default function LinksPage() {
             <Upload className="mr-2 h-4 w-4" />
             Import/Export
           </Button>
-          <Button onClick={() => setCreateModalOpen(true)}>
+          <Button
+            onClick={() => setCreateModalOpen(true)}
+            className="bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white font-semibold shadow-md"
+          >
             <Plus className="mr-2 h-4 w-4" />
             Create Link
           </Button>
@@ -235,23 +255,38 @@ export default function LinksPage() {
       {/* Stats Cards */}
       {data && !error && (
         <div className="grid gap-4 md:grid-cols-3">
-          <div className="rounded-lg border bg-card p-6">
-            <div className="text-sm font-medium text-muted-foreground">
-              Total Links
+          <div className="rounded-lg border bg-card p-6 hover:shadow-md transition-shadow">
+            <div className="flex items-center justify-between">
+              <div className="text-sm font-medium text-muted-foreground">
+                Total Links
+              </div>
+              <div className="rounded-lg bg-orange-100 p-2 dark:bg-orange-950">
+                <LinkIcon className="h-4 w-4 text-orange-600 dark:text-orange-400" />
+              </div>
             </div>
             <div className="mt-2 text-3xl font-bold">{data.total}</div>
           </div>
-          <div className="rounded-lg border bg-card p-6">
-            <div className="text-sm font-medium text-muted-foreground">
-              Active Links
+          <div className="rounded-lg border bg-card p-6 hover:shadow-md transition-shadow">
+            <div className="flex items-center justify-between">
+              <div className="text-sm font-medium text-muted-foreground">
+                Active Links
+              </div>
+              <div className="rounded-lg bg-orange-100 p-2 dark:bg-orange-950">
+                <TrendingUp className="h-4 w-4 text-orange-600 dark:text-orange-400" />
+              </div>
             </div>
             <div className="mt-2 text-3xl font-bold">
               {data.data.filter((l) => l.isActive).length}
             </div>
           </div>
-          <div className="rounded-lg border bg-card p-6">
-            <div className="text-sm font-medium text-muted-foreground">
-              Total Clicks
+          <div className="rounded-lg border bg-card p-6 hover:shadow-md transition-shadow">
+            <div className="flex items-center justify-between">
+              <div className="text-sm font-medium text-muted-foreground">
+                Total Clicks
+              </div>
+              <div className="rounded-lg bg-orange-100 p-2 dark:bg-orange-950">
+                <MousePointerClick className="h-4 w-4 text-orange-600 dark:text-orange-400" />
+              </div>
             </div>
             <div className="mt-2 text-3xl font-bold">
               {data.data.reduce((sum, l) => sum + l.clicks, 0).toLocaleString()}

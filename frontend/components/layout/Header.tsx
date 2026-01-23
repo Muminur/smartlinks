@@ -54,7 +54,7 @@ export function Header() {
   const ThemeIcon = theme === 'light' ? Sun : theme === 'dark' ? Moon : Monitor;
 
   return (
-    <header className="sticky top-0 z-30 border-b border-border bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
+    <header role="banner" className="sticky top-0 z-30 border-b border-border bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
       <div className="flex h-16 items-center justify-between px-4 sm:px-6 lg:px-8">
         {/* Left: Breadcrumb */}
         <div className="flex-1">
@@ -71,7 +71,7 @@ export function Header() {
           {/* Search Button */}
           <Button
             variant="outline"
-            className="hidden h-9 gap-2 sm:flex"
+            className="hidden h-9 gap-2 sm:flex focus-within:ring-2 focus-within:ring-orange-500 focus-within:border-orange-500"
             onClick={() => setCommandPaletteOpen(true)}
           >
             <Search className="h-4 w-4 text-muted-foreground" />
@@ -87,6 +87,7 @@ export function Header() {
             size="icon"
             className="sm:hidden"
             onClick={() => setCommandPaletteOpen(true)}
+            aria-label="Open search"
           >
             <Search className="h-5 w-5" />
           </Button>
@@ -94,7 +95,7 @@ export function Header() {
           {/* Theme Toggle */}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon">
+              <Button variant="ghost" size="icon" aria-label="Toggle theme">
                 <ThemeIcon className="h-5 w-5" />
               </Button>
             </DropdownMenuTrigger>
@@ -124,7 +125,7 @@ export function Header() {
           {/* User Menu */}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" className="relative h-9 w-9 rounded-full">
+              <Button variant="ghost" className="relative h-9 w-9 rounded-full" aria-label="Open user menu">
                 <Avatar className="h-9 w-9">
                   <AvatarImage src={user?.avatar} alt={user?.name || 'User'} />
                   <AvatarFallback>{getUserInitials()}</AvatarFallback>
@@ -140,7 +141,7 @@ export function Header() {
                   </p>
                   {user?.plan?.type && (
                     <p className="text-xs leading-none text-muted-foreground">
-                      <span className="inline-flex items-center rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary mt-1">
+                      <span className="inline-flex items-center rounded-full bg-orange-50 dark:bg-orange-950/30 px-2 py-0.5 text-xs font-medium text-orange-600 dark:text-orange-400 mt-1">
                         {user.plan.type.charAt(0).toUpperCase() + user.plan.type.slice(1)} Plan
                       </span>
                     </p>
@@ -148,23 +149,35 @@ export function Header() {
                 </div>
               </DropdownMenuLabel>
               <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={() => router.push('/dashboard/profile')}>
+              <DropdownMenuItem
+                onClick={() => router.push('/dashboard/profile')}
+                className="hover:bg-orange-50 dark:hover:bg-orange-950/30 hover:text-orange-600 dark:hover:text-orange-400"
+              >
                 <User className="mr-2 h-4 w-4" />
                 <span>Profile</span>
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => router.push('/dashboard/settings')}>
+              <DropdownMenuItem
+                onClick={() => router.push('/dashboard/settings')}
+                className="hover:bg-orange-50 dark:hover:bg-orange-950/30 hover:text-orange-600 dark:hover:text-orange-400"
+              >
                 <Settings className="mr-2 h-4 w-4" />
                 <span>Settings</span>
                 <kbd className="ml-auto text-xs text-muted-foreground">
                   {getShortcutDisplay(KEYBOARD_SHORTCUTS.GO_TO_SETTINGS)}
                 </kbd>
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => router.push('/dashboard/billing')}>
+              <DropdownMenuItem
+                onClick={() => router.push('/dashboard/billing')}
+                className="hover:bg-orange-50 dark:hover:bg-orange-950/30 hover:text-orange-600 dark:hover:text-orange-400"
+              >
                 <CreditCard className="mr-2 h-4 w-4" />
                 <span>Billing</span>
               </DropdownMenuItem>
               <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={() => router.push('/help')}>
+              <DropdownMenuItem
+                onClick={() => router.push('/help')}
+                className="hover:bg-orange-50 dark:hover:bg-orange-950/30 hover:text-orange-600 dark:hover:text-orange-400"
+              >
                 <HelpCircle className="mr-2 h-4 w-4" />
                 <span>Help & Support</span>
               </DropdownMenuItem>

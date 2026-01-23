@@ -60,7 +60,7 @@ export default function DashboardLayout({
         <Header />
 
         {/* Page Content */}
-        <main className="flex-1">
+        <main id="main-content" role="main" className="flex-1">
           <AnimatePresence mode="wait">
             <motion.div
               key={pathname}

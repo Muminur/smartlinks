@@ -1,5 +1,6 @@
 'use client';
 
+import { useEffect } from 'react';
 import { Link as LinkIcon, MousePointerClick, TrendingUp, Globe } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { StatsCard } from '@/components/dashboard/widgets/StatsCard';
@@ -8,6 +9,7 @@ import { ClicksChart } from '@/components/dashboard/widgets/ClicksChart';
 import { TopPerformingLinks } from '@/components/dashboard/widgets/TopPerformingLinks';
 import { useAuthStore } from '@/stores/auth-store';
 import { getUserAnalytics } from '@/lib/api/analytics';
+import { announceToScreenReader } from '@/lib/accessibility';
 
 /**
  * Format large numbers for display (e.g., 24500 -> "24.5K")
@@ -44,6 +46,13 @@ export default function DashboardPage() {
       : '0.0'
     : '0.0';
 
+  // Announce dashboard loaded to screen readers
+  useEffect(() => {
+    if (!isLoading && analytics) {
+      announceToScreenReader('Dashboard loaded');
+    }
+  }, [isLoading, analytics]);
+
   return (
     <div className="space-y-8">
       {/* Welcome Section */}
@@ -72,8 +81,8 @@ export default function DashboardPage() {
           value={isLoading ? '-' : (analytics?.totalLinks ?? 0)}
           changeLabel="all time"
           icon={LinkIcon}
-          iconColor="text-blue-600 dark:text-blue-400"
-          iconBgColor="bg-blue-100 dark:bg-blue-950"
+          iconColor="text-orange-600 dark:text-orange-400"
+          iconBgColor="bg-orange-100 dark:bg-orange-950"
           delay={0}
         />
         <StatsCard
@@ -81,8 +90,8 @@ export default function DashboardPage() {
           value={isLoading ? '-' : formatNumber(analytics?.totalClicks ?? 0)}
           changeLabel="all time"
           icon={MousePointerClick}
-          iconColor="text-green-600 dark:text-green-400"
-          iconBgColor="bg-green-100 dark:bg-green-950"
+          iconColor="text-orange-600 dark:text-orange-400"
+          iconBgColor="bg-orange-100 dark:bg-orange-950"
           delay={0.1}
         />
         <StatsCard
@@ -90,8 +99,8 @@ export default function DashboardPage() {
           value={isLoading ? '-' : formatNumber(analytics?.uniqueVisitors ?? 0)}
           changeLabel="engagement rate"
           icon={TrendingUp}
-          iconColor="text-purple-600 dark:text-purple-400"
-          iconBgColor="bg-purple-100 dark:bg-purple-950"
+          iconColor="text-orange-600 dark:text-orange-400"
+          iconBgColor="bg-orange-100 dark:bg-orange-950"
           delay={0.2}
         />
         <StatsCard

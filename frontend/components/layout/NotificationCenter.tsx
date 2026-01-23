@@ -76,10 +76,10 @@ export function NotificationCenter() {
   return (
     <Popover open={isOpen} onOpenChange={setIsOpen}>
       <PopoverTrigger asChild>
-        <Button variant="ghost" size="icon" className="relative">
+        <Button variant="ghost" size="icon" className="relative" aria-label={`Notifications${unreadCount > 0 ? ` (${unreadCount} unread)` : ''}`}>
           <Bell className="h-5 w-5" />
           {unreadCount > 0 && (
-            <span className="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full bg-red-600 text-xs font-medium text-white">
+            <span className="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full bg-orange-500 text-xs font-medium text-white">
               {unreadCount > 9 ? '9+' : unreadCount}
             </span>
           )}
@@ -208,7 +208,7 @@ function NotificationItem({
           <div className="flex items-start justify-between gap-2">
             <p className="text-sm font-medium">{notification.title}</p>
             {!notification.read && (
-              <div className="h-2 w-2 flex-shrink-0 rounded-full bg-blue-600" />
+              <div className="h-2 w-2 flex-shrink-0 rounded-full bg-orange-500" />
             )}
           </div>
           <p className="text-xs text-muted-foreground">{notification.message}</p>
@@ -245,6 +245,7 @@ function NotificationItem({
             size="icon"
             className="h-6 w-6"
             onClick={() => onMarkAsRead(notification.id)}
+            aria-label="Mark as read"
           >
             <Check className="h-3 w-3" />
           </Button>
@@ -254,6 +255,7 @@ function NotificationItem({
           size="icon"
           className="h-6 w-6 text-red-600 hover:bg-red-100 hover:text-red-700 dark:text-red-400 dark:hover:bg-red-950"
           onClick={() => onRemove(notification.id)}
+          aria-label="Delete notification"
         >
           <Trash2 className="h-3 w-3" />
         </Button>

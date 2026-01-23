@@ -217,9 +217,14 @@ export const ANALYTICS_METRICS = {
 
 /**
  * Chart Colors (Dark mode compatible)
+ * Orange primary theme with complementary palette
  */
 export const CHART_COLORS = {
-  primary: '#3b82f6',    // blue
+  primary: '#F97316',    // orange-500 (main brand color)
+  secondary: '#FB923C',  // orange-400
+  tertiary: '#FDBA74',   // orange-300
+  quaternary: '#FED7AA', // orange-200
+  quinary: '#FFEDD5',    // orange-100
   success: '#10b981',    // green
   warning: '#f59e0b',    // amber
   danger: '#ef4444',     // red
@@ -229,14 +234,13 @@ export const CHART_COLORS = {
   lime: '#84cc16',       // lime
   indigo: '#6366f1',     // indigo
   emerald: '#059669',    // emerald
-  orange: '#f97316',     // orange
   purple: '#9333ea',     // purple
 } as const;
 
 export const CHART_COLORS_ARRAY = [
-  '#3b82f6', '#10b981', '#f59e0b', '#ef4444',
-  '#8b5cf6', '#ec4899', '#06b6d4', '#84cc16',
-  '#6366f1', '#059669', '#f97316', '#9333ea',
+  '#F97316', '#FB923C', '#FDBA74', '#FED7AA',  // Orange palette
+  '#10b981', '#06b6d4', '#8b5cf6', '#ec4899',  // Complementary colors
+  '#f59e0b', '#84cc16', '#6366f1', '#ef4444',  // Additional colors
 ] as const;
 
 /**

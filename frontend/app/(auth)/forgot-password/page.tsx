@@ -58,11 +58,14 @@ export default function ForgotPasswordPage() {
 
   if (success) {
     return (
-      <div className="bg-white rounded-lg shadow-xl p-8">
-        <div className="text-center">
-          <div className="mx-auto flex items-center justify-center h-16 w-16 rounded-full bg-green-100 mb-4">
+      <div className="relative bg-white dark:bg-gray-900 rounded-2xl shadow-2xl p-8 border border-gray-100 dark:border-gray-800 overflow-hidden">
+        {/* Success background glow */}
+        <div className="absolute inset-0 bg-gradient-to-br from-blue-50 to-cyan-50 dark:from-blue-950/20 dark:to-cyan-950/20 pointer-events-none" />
+
+        <div className="relative z-10 text-center">
+          <div className="mx-auto flex items-center justify-center h-20 w-20 rounded-full bg-gradient-to-br from-blue-500 to-cyan-600 mb-6 shadow-lg shadow-blue-500/30">
             <svg
-              className="h-8 w-8 text-green-600"
+              className="h-10 w-10 text-white"
               fill="none"
               stroke="currentColor"
               viewBox="0 0 24 24"
@@ -70,15 +73,15 @@ export default function ForgotPasswordPage() {
               <path
                 strokeLinecap="round"
                 strokeLinejoin="round"
-                strokeWidth={2}
+                strokeWidth={2.5}
                 d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"
               />
             </svg>
           </div>
-          <h2 className="text-2xl font-bold text-gray-900 mb-2">
+          <h2 className="text-3xl font-black text-gray-900 dark:text-white mb-3">
             Check your email
           </h2>
-          <p className="text-gray-600 mb-6">
+          <p className="text-base text-gray-700 dark:text-gray-300 mb-6 max-w-md mx-auto">
             We&apos;ve sent a password reset link to your email address. Please check
             your inbox and follow the instructions to reset your password.
           </p>
@@ -89,7 +92,10 @@ export default function ForgotPasswordPage() {
             </p>
           </Alert>
           <Link href="/login">
-            <Button variant="default" size="lg">
+            <Button
+              size="lg"
+              className="bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-semibold shadow-lg shadow-orange-500/30 hover:shadow-xl hover:shadow-orange-500/40 transition-all duration-300"
+            >
               Back to Login
             </Button>
           </Link>
@@ -99,75 +105,83 @@ export default function ForgotPasswordPage() {
   }
 
   return (
-    <div className="bg-white rounded-lg shadow-xl p-8">
-      <div className="mb-8">
-        <h2 className="text-3xl font-bold text-gray-900">Forgot password?</h2>
-        <p className="mt-2 text-gray-600">
-          Enter your email address and we&apos;ll send you a link to reset your
-          password.
-        </p>
-      </div>
+    <div className="relative bg-white dark:bg-gray-900 rounded-2xl shadow-2xl p-8 border border-gray-100 dark:border-gray-800 overflow-hidden backdrop-blur-sm">
+      {/* Decorative gradient orbs */}
+      <div className="absolute -top-24 -right-24 w-48 h-48 bg-gradient-to-br from-orange-400/20 to-amber-400/20 rounded-full blur-3xl pointer-events-none" />
+      <div className="absolute -bottom-16 -left-16 w-32 h-32 bg-gradient-to-tr from-orange-500/10 to-amber-500/10 rounded-full blur-2xl pointer-events-none" />
 
-      {error && (
-        <Alert variant="error" className="mb-6" onClose={() => setError(null)}>
-          {error}
-        </Alert>
-      )}
+      <div className="relative z-10">
+        <div className="mb-8">
+          <h2 className="text-4xl font-black text-gray-900 dark:text-white tracking-tight">Forgot password?</h2>
+          <p className="mt-3 text-base text-gray-600 dark:text-gray-400 font-medium">
+            Enter your email address and we&apos;ll send you a link to reset your
+            password.
+          </p>
+        </div>
 
-      <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
-        <FormInput
-          {...register('email')}
-          type="email"
-          label="Email address"
-          placeholder="you@example.com"
-          error={errors.email?.message}
-          icon={
-            <svg
-              className="h-5 w-5 text-gray-400"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M16 12a4 4 0 10-8 0 4 4 0 008 0zm0 0v1.5a2.5 2.5 0 005 0V12a9 9 0 10-9 9m4.5-1.206a8.959 8.959 0 01-4.5 1.207"
-              />
-            </svg>
-          }
-        />
+        {error && (
+          <Alert variant="error" className="mb-6" onClose={() => setError(null)}>
+            {error}
+          </Alert>
+        )}
 
-        <Button
-          type="submit"
-          variant="default"
-          size="lg"
-          className="w-full"
-          isLoading={isLoading}
-        >
-          Send reset link
-        </Button>
-      </form>
+        <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
+          <FormInput
+            {...register('email')}
+            type="email"
+            label="Email address"
+            placeholder="you@example.com"
+            error={errors.email?.message}
+            icon={
+              <svg
+                className="h-5 w-5 text-gray-400"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth={2}
+                  d="M16 12a4 4 0 10-8 0 4 4 0 008 0zm0 0v1.5a2.5 2.5 0 005 0V12a9 9 0 10-9 9m4.5-1.206a8.959 8.959 0 01-4.5 1.207"
+                />
+              </svg>
+            }
+          />
 
-      <div className="mt-6 text-center">
-        <Link
-          href="/login"
-          className="text-sm font-medium text-blue-600 hover:text-blue-500 transition-colors"
-        >
-          Back to Login
-        </Link>
-      </div>
-
-      <div className="mt-8 pt-6 border-t border-gray-200">
-        <p className="text-center text-sm text-gray-600">
-          Don&apos;t have an account?{' '}
-          <Link
-            href="/register"
-            className="font-medium text-blue-600 hover:text-blue-500 transition-colors"
+          <Button
+            type="submit"
+            size="lg"
+            className="w-full h-12 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-semibold shadow-lg shadow-orange-500/30 hover:shadow-xl hover:shadow-orange-500/40 transition-all duration-300"
+            isLoading={isLoading}
           >
-            Sign up for free
+            Send reset link
+          </Button>
+        </form>
+
+        <div className="mt-6 text-center">
+          <Link
+            href="/login"
+            className="text-sm font-semibold text-orange-600 hover:text-orange-700 dark:text-orange-500 dark:hover:text-orange-400 transition-colors inline-flex items-center gap-2"
+          >
+            <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
+            </svg>
+            Back to Login
           </Link>
-        </p>
+        </div>
+
+        <div className="mt-8 pt-6 border-t border-gray-200 dark:border-gray-700">
+          <p className="text-center text-sm text-gray-600 dark:text-gray-400">
+            Don&apos;t have an account?{' '}
+            <Link
+              href="/register"
+              className="font-semibold text-orange-600 hover:text-orange-700 dark:text-orange-500 dark:hover:text-orange-400 transition-colors"
+            >
+              Sign up for free
+            </Link>
+          </p>
+        </div>
       </div>
     </div>
   );

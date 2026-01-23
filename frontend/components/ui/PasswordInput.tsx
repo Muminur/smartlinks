@@ -94,31 +94,31 @@ const PasswordInput = React.forwardRef<HTMLInputElement, PasswordInputProps>(
         )}
 
         {showStrength && props.value && (
-          <div className="mt-2">
-            <div className="flex justify-between items-center mb-1">
-              <span className="text-xs text-gray-600">Password strength:</span>
+          <div className="mt-3">
+            <div className="flex justify-between items-center mb-2">
+              <span className="text-xs font-medium text-gray-600 dark:text-gray-400">Password strength:</span>
               <span
                 className={cn(
-                  'text-xs font-medium',
-                  strength === 0 && 'text-red-600',
-                  strength === 1 && 'text-orange-600',
-                  strength === 2 && 'text-yellow-600',
-                  strength === 3 && 'text-lime-600',
-                  strength === 4 && 'text-green-600'
+                  'text-xs font-bold',
+                  strength === 0 && 'text-red-600 dark:text-red-400',
+                  strength === 1 && 'text-orange-600 dark:text-orange-400',
+                  strength === 2 && 'text-amber-600 dark:text-amber-400',
+                  strength === 3 && 'text-lime-600 dark:text-lime-400',
+                  strength === 4 && 'text-green-600 dark:text-green-400'
                 )}
               >
                 {getPasswordStrengthLabel(strength)}
               </span>
             </div>
-            <div className="flex gap-1">
+            <div className="flex gap-1.5">
               {[0, 1, 2, 3, 4].map(index => (
                 <div
                   key={index}
                   className={cn(
-                    'h-1 flex-1 rounded-full transition-all duration-300',
+                    'h-1.5 flex-1 rounded-full transition-all duration-300',
                     index <= strength
                       ? getPasswordStrengthColor(strength)
-                      : 'bg-gray-200'
+                      : 'bg-gray-200 dark:bg-gray-700'
                   )}
                 />
               ))}

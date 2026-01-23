@@ -42,7 +42,7 @@ export function QuickActions() {
         console.log('Create short link');
         setIsOpen(false);
       },
-      color: 'bg-blue-600 hover:bg-blue-700',
+      color: 'bg-orange-600 hover:bg-orange-700 shadow-lg shadow-orange-500/30',
     },
     {
       id: 'import-links',
@@ -52,7 +52,7 @@ export function QuickActions() {
         router.push('/dashboard/links/import');
         setIsOpen(false);
       },
-      color: 'bg-purple-600 hover:bg-purple-700',
+      color: 'bg-amber-600 hover:bg-amber-700 shadow-lg shadow-amber-500/30',
     },
     {
       id: 'view-analytics',
@@ -62,7 +62,7 @@ export function QuickActions() {
         router.push('/dashboard/analytics');
         setIsOpen(false);
       },
-      color: 'bg-green-600 hover:bg-green-700',
+      color: 'bg-orange-500 hover:bg-orange-600 shadow-lg shadow-orange-400/30',
     },
     {
       id: 'generate-qr',
@@ -73,7 +73,7 @@ export function QuickActions() {
         console.log('Generate QR code');
         setIsOpen(false);
       },
-      color: 'bg-orange-600 hover:bg-orange-700',
+      color: 'bg-orange-700 hover:bg-orange-800 shadow-lg shadow-orange-600/30',
     },
   ];
 
@@ -122,6 +122,7 @@ export function QuickActions() {
                               action.color
                             )}
                             size="icon"
+                            aria-label={action.label}
                           >
                             <Icon className="h-5 w-5" />
                           </Button>
@@ -143,14 +144,18 @@ export function QuickActions() {
               <motion.div
                 whileHover={{ scale: 1.05 }}
                 whileTap={{ scale: 0.95 }}
+                className="relative"
               >
                 <Button
                   onClick={() => setIsOpen(!isOpen)}
                   className={cn(
-                    'h-14 w-14 rounded-full bg-primary shadow-xl hover:shadow-2xl transition-all',
+                    'h-14 w-14 rounded-full bg-gradient-to-br from-orange-500 to-orange-600 text-white shadow-xl hover:shadow-2xl hover:from-orange-600 hover:to-orange-700 transition-all',
+                    'before:absolute before:inset-0 before:rounded-full before:bg-orange-400/20 before:blur-xl before:animate-pulse',
                     isOpen && 'rotate-45'
                   )}
                   size="icon"
+                  aria-label={isOpen ? 'Close quick actions' : 'Open quick actions'}
+                  aria-expanded={isOpen}
                 >
                   {isOpen ? (
                     <X className="h-6 w-6" />

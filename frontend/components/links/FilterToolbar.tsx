@@ -134,6 +134,7 @@ export function FilterToolbar({
               size="sm"
               onClick={() => handleSearchChange('')}
               className="absolute right-1 top-1/2 h-7 w-7 -translate-y-1/2 p-0"
+              aria-label="Clear search"
             >
               <X className="h-4 w-4" />
             </Button>

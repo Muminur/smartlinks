@@ -91,27 +91,47 @@ export default function AnalyticsPage() {
       {/* Tabs */}
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
         <TabsList className="grid w-full grid-cols-4 lg:w-auto lg:grid-cols-6">
-          <TabsTrigger value="overview" className="gap-2">
+          <TabsTrigger
+            value="overview"
+            className="gap-2 data-[state=active]:bg-orange-500 data-[state=active]:text-white"
+          >
             <TrendingUp className="h-4 w-4" />
             Overview
           </TabsTrigger>
-          <TabsTrigger value="geographic" className="gap-2">
+          <TabsTrigger
+            value="geographic"
+            className="gap-2 data-[state=active]:bg-orange-500 data-[state=active]:text-white"
+          >
             <Globe2 className="h-4 w-4" />
             Geographic
           </TabsTrigger>
-          <TabsTrigger value="devices" className="gap-2">
+          <TabsTrigger
+            value="devices"
+            className="gap-2 data-[state=active]:bg-orange-500 data-[state=active]:text-white"
+          >
             <Monitor className="h-4 w-4" />
             Devices
           </TabsTrigger>
-          <TabsTrigger value="performance" className="gap-2">
+          <TabsTrigger
+            value="performance"
+            className="gap-2 data-[state=active]:bg-orange-500 data-[state=active]:text-white"
+          >
             <BarChart3 className="h-4 w-4" />
             Performance
           </TabsTrigger>
-          <TabsTrigger value="realtime" className="gap-2">
+          <TabsTrigger
+            value="realtime"
+            className="gap-2 data-[state=active]:bg-orange-500 data-[state=active]:text-white"
+          >
             <Calendar className="h-4 w-4" />
             Real-time
           </TabsTrigger>
-          <TabsTrigger value="compare">Compare</TabsTrigger>
+          <TabsTrigger
+            value="compare"
+            className="data-[state=active]:bg-orange-500 data-[state=active]:text-white"
+          >
+            Compare
+          </TabsTrigger>
         </TabsList>
 
         {/* Overview Tab */}

@@ -68,7 +68,7 @@ export function Breadcrumb() {
       {/* Home */}
       <Link
         href="/dashboard"
-        className="flex items-center text-muted-foreground transition-colors hover:text-foreground"
+        className="flex items-center text-muted-foreground transition-colors hover:text-orange-600 dark:hover:text-orange-400"
         aria-label="Home"
       >
         <Home className="h-4 w-4" />
@@ -90,7 +90,7 @@ export function Breadcrumb() {
             ) : (
               <Link
                 href={item.href}
-                className="text-muted-foreground transition-colors hover:text-foreground"
+                className="text-muted-foreground transition-colors hover:text-orange-600 dark:hover:text-orange-400"
               >
                 {truncateLabel(item.label)}
               </Link>
@@ -123,7 +123,7 @@ export function MobileBreadcrumb() {
         <>
           <Link
             href={breadcrumbs[breadcrumbs.length - 2]?.href || '/dashboard'}
-            className="text-muted-foreground hover:text-foreground"
+            className="text-muted-foreground hover:text-orange-600 dark:hover:text-orange-400"
           >
             <ChevronRight className="h-4 w-4 rotate-180" />
           </Link>

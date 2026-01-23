@@ -170,7 +170,7 @@ export default function ClicksChart({ linkId, dateRange }: ClicksChartProps) {
                 type="monotone"
                 dataKey="uniqueClicks"
                 name="Unique Clicks"
-                stroke={CHART_COLORS.success}
+                stroke={CHART_COLORS.secondary}
                 strokeWidth={2}
                 dot={false}
                 activeDot={{ r: 6 }}

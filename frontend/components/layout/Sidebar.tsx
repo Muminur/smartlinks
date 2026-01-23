@@ -93,6 +93,7 @@ export function Sidebar() {
             size="icon"
             onClick={toggleSidebar}
             className={cn('h-8 w-8', sidebarCollapsed && 'mx-auto')}
+            aria-label="Toggle sidebar"
           >
             {sidebarCollapsed ? (
               <ChevronRight className="h-4 w-4" />
@@ -103,7 +104,7 @@ export function Sidebar() {
         </div>
 
         {/* Navigation */}
-        <nav className="flex-1 space-y-1 overflow-y-auto p-4">
+        <nav role="navigation" aria-label="Main navigation" className="flex-1 space-y-1 overflow-y-auto p-4">
           {navigation.map((item) => {
             const isActive = pathname === item.href || pathname.startsWith(item.href + '/');
             const Icon = item.icon;
@@ -113,12 +114,15 @@ export function Sidebar() {
                 key={item.name}
                 href={item.href}
                 className={cn(
-                  'group flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-all',
+                  'group relative flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-all',
                   isActive
-                    ? 'bg-primary text-primary-foreground'
-                    : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+                    ? 'bg-orange-50 text-orange-600 dark:bg-orange-950/30 dark:text-orange-400 border-l-3 border-l-orange-500'
+                    : 'text-muted-foreground hover:bg-orange-50/50 hover:text-orange-600 dark:hover:bg-orange-950/20 dark:hover:text-orange-400',
                   sidebarCollapsed && 'justify-center'
                 )}
+                style={{
+                  ...(isActive && { borderLeftWidth: '3px', borderLeftColor: '#F97316' }),
+                }}
               >
                 <Icon className="h-5 w-5 flex-shrink-0" />
                 <AnimatePresence>
@@ -135,7 +139,7 @@ export function Sidebar() {
                   )}
                 </AnimatePresence>
                 {item.badge && !sidebarCollapsed && (
-                  <span className="ml-auto flex h-5 min-w-5 items-center justify-center rounded-full bg-primary/20 px-1.5 text-xs font-medium">
+                  <span className="ml-auto flex h-5 min-w-5 items-center justify-center rounded-full bg-orange-100 text-orange-600 dark:bg-orange-950 dark:text-orange-400 px-1.5 text-xs font-medium">
                     {item.badge}
                   </span>
                 )}
