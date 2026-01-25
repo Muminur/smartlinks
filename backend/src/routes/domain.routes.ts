@@ -7,6 +7,14 @@ import {
   deleteDomainController,
   verifyDomainController,
   getDomainVerificationStatusController,
+  validateSSLController,
+  getSSLInfoController,
+  checkSSLExpirationController,
+  checkDomainAvailabilityController,
+  transferDomainController,
+  getDomainAnalyticsController,
+  checkDomainExpirationController,
+  getExpiringDomainsController,
 } from '../controllers/domain.controller';
 import { authenticateToken } from '../middleware/auth.middleware';
 import rateLimit from 'express-rate-limit';
@@ -102,5 +110,71 @@ router.post('/:id/verify', authenticateToken, verifyDomainLimiter, verifyDomainC
  * @params  id - Domain ID
  */
 router.get('/:id/status', authenticateToken, getDomainVerificationStatusController);
+
+/**
+ * @route   POST /api/domains/:id/ssl/validate
+ * @desc    Validate SSL certificate for domain
+ * @access  Private
+ * @params  id - Domain ID
+ */
+router.post('/:id/ssl/validate', authenticateToken, validateSSLController);
+
+/**
+ * @route   GET /api/domains/:id/ssl/info
+ * @desc    Get detailed SSL certificate information
+ * @access  Private
+ * @params  id - Domain ID
+ */
+router.get('/:id/ssl/info', authenticateToken, getSSLInfoController);
+
+/**
+ * @route   GET /api/domains/:id/ssl/expiration
+ * @desc    Check SSL certificate expiration status
+ * @access  Private
+ * @params  id - Domain ID
+ */
+router.get('/:id/ssl/expiration', authenticateToken, checkSSLExpirationController);
+
+/**
+ * @route   GET /api/domains/check/:domain
+ * @desc    Check if domain is available
+ * @access  Public (can be used before registration)
+ * @params  domain - Domain name to check
+ */
+router.get('/check/:domain', checkDomainAvailabilityController);
+
+/**
+ * @route   POST /api/domains/:id/transfer
+ * @desc    Transfer domain ownership to another user
+ * @access  Private
+ * @params  id - Domain ID
+ * @body    toUserId - Target user ID
+ */
+router.post('/:id/transfer', authenticateToken, transferDomainController);
+
+/**
+ * @route   GET /api/domains/:id/analytics
+ * @desc    Get analytics data for domain
+ * @access  Private
+ * @params  id - Domain ID
+ * @query   startDate, endDate (optional)
+ */
+router.get('/:id/analytics', authenticateToken, getDomainAnalyticsController);
+
+/**
+ * @route   GET /api/domains/:id/expiration
+ * @desc    Check domain SSL certificate expiration status
+ * @access  Private
+ * @params  id - Domain ID
+ */
+router.get('/:id/expiration', authenticateToken, checkDomainExpirationController);
+
+/**
+ * @route   GET /api/domains/expiring
+ * @desc    Get all domains expiring within specified days
+ * @access  Private
+ * @query   days - Number of days (default: 30)
+ */
+router.get('/expiring', authenticateToken, getExpiringDomainsController);
 
 export default router;

@@ -50,11 +50,21 @@ const DomainSchema = new Schema<IDomainDocument, IDomainModel>(
       trim: true,
       validate: {
         validator: function (domain: string) {
-          // Basic domain validation
+          // Domain validation supporting subdomains
+          // Allows: example.com, api.example.com, staging.api.example.com
           const domainRegex = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/;
+
+          // Additional checks for invalid patterns
+          if (domain.includes('..')) return false;
+          if (domain.startsWith('.')) return false;
+          if (domain.endsWith('.')) return false;
+          if (domain.startsWith('-')) return false;
+          if (domain.endsWith('-')) return false;
+          if (domain.includes('*')) return false; // No wildcards
+
           return domainRegex.test(domain);
         },
-        message: 'Please provide a valid domain name',
+        message: 'Please provide a valid domain name (subdomains are supported)',
       },
     },
     userId: {
