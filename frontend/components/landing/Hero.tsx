@@ -94,9 +94,26 @@ export function Hero() {
     setError('');
     setShortenedLink(null);
 
+    // Validate and normalize URL
+    let normalizedUrl = url.trim();
+    if (!normalizedUrl) {
+      setError('Please enter a URL.');
+      setLoading(false);
+      return;
+    }
+    if (normalizedUrl && !normalizedUrl.match(/^https?:\/\//i)) {
+      // Reject non-http(s) schemes (javascript:, data:, ftp:, etc.)
+      if (normalizedUrl.match(/^[a-z][a-z0-9+.-]*:/i)) {
+        setError('Only http and https URLs are supported.');
+        setLoading(false);
+        return;
+      }
+      normalizedUrl = `https://${normalizedUrl}`;
+    }
+
     try {
       const response = await api.post(API_ENDPOINTS.LINKS.PUBLIC_CREATE, {
-        originalUrl: url,
+        originalUrl: normalizedUrl,
         customSlug: customSlug || undefined,
       });
 
@@ -109,9 +126,11 @@ export function Hero() {
         qrCode: data.qrCode,
         metadata: data.metadata,
       });
-    } catch (err) {
-      const error = err as Error;
-      setError(error.message || 'Failed to shorten URL. Please try again.');
+    } catch (err: unknown) {
+      // ApiError from axios interceptor is a plain object, not an Error instance
+      const errorObj = err as { message?: string; code?: string; status?: number };
+      const errorMessage = errorObj?.message || 'Failed to shorten URL. Please try again.';
+      setError(errorMessage);
     } finally {
       setLoading(false);
     }
@@ -126,9 +145,9 @@ export function Hero() {
   };
 
   return (
-    <section className="relative min-h-[90vh] overflow-hidden">
+    <section id="main-content" className="relative min-h-[90vh] overflow-hidden">
       {/* Animated Background Pattern */}
-      <div className="absolute inset-0 -z-10">
+      <div className="absolute inset-0 -z-10" aria-hidden="true">
         {/* Grid pattern */}
         <div className="absolute inset-0 bg-[linear-gradient(rgba(249,115,22,0.03)_1px,transparent_1px),linear-gradient(90deg,rgba(249,115,22,0.03)_1px,transparent_1px)] bg-[size:60px_60px] [mask-image:radial-gradient(ellipse_80%_50%_at_50%_0%,black_70%,transparent_110%)]" />
 
@@ -228,7 +247,7 @@ export function Hero() {
               <div className="flex flex-col gap-3 sm:flex-row sm:gap-4">
                 <div className="relative flex-1">
                   <input
-                    type="url"
+                    type="text"
                     value={url}
                     onChange={(e) => setUrl(e.target.value)}
                     placeholder="Paste your long URL here..."
@@ -349,9 +368,10 @@ export function Hero() {
                     <div className="rounded-lg bg-white p-4">
                       <Image
                         src={shortenedLink.qrCode}
-                        alt="QR Code"
+                        alt={`QR Code for ${shortenedLink.shortUrl}`}
                         width={200}
                         height={200}
+                        loading="lazy"
                       />
                     </div>
                   </motion.div>

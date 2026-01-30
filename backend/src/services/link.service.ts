@@ -14,6 +14,7 @@ import { PaginatedResponse } from '../types';
 import { generateUniqueSlug, isValidCustomSlug, isSlugAvailable, isReservedSlug } from '../utils/slugGenerator';
 import { extractUrlMetadataWithCache, isSafeUrl } from '../utils/metadataExtractor';
 import { generateQRCode, isQRCodeEnabled } from '../utils/qrGenerator';
+import { paginateWithCursor, CursorPaginationResult, CursorPaginationOptions } from '../utils/pagination';
 
 interface GetLinksFilters {
   page?: number;
@@ -82,7 +83,7 @@ const PLAN_LIMITS: Record<string, PlanLimits> = {
     linksLimit: 50,
     clicksLimit: 1000,
     customDomain: false,
-    customSlug: false,
+    customSlug: true,
     passwordProtection: false,
     analytics: false,
     qrCode: false,
@@ -126,7 +127,14 @@ class LinkService {
 
   async checkQuota(userId: string): Promise<{ allowed: boolean; reason?: string }> {
     try {
-      const user = await User.findById(userId);
+      const startTime = Date.now();
+      const user = await User.findById(userId)
+        .select('plan.type quota.linksCreated quota.clicksTracked')
+        .lean();
+      const duration = Date.now() - startTime;
+      if (duration > 100) {
+        logger.warn(`Slow query detected: User.findById in checkQuota took ${duration}ms`);
+      }
 
       if (!user) {
         throw new NotFoundError('User not found');
@@ -157,13 +165,18 @@ class LinkService {
 
   async checkDuplicateUrl(userId: string, originalUrl: string): Promise<ILinkDocument | null> {
     try {
+      const startTime = Date.now();
       const existingLink = await Link.findOne({
         userId: new Types.ObjectId(userId),
         originalUrl,
         isActive: true,
-      });
+      }).lean();
+      const duration = Date.now() - startTime;
+      if (duration > 100) {
+        logger.warn(`Slow query detected: Link.findOne in checkDuplicateUrl took ${duration}ms`);
+      }
 
-      return existingLink;
+      return existingLink as unknown as ILinkDocument;
     } catch (error) {
       logger.error('Error checking duplicate URL:', error);
       throw error;
@@ -356,12 +369,26 @@ class LinkService {
         const cached = await redis.get(cacheKey);
 
         if (cached) {
-          const link = await Link.findOne({ slug });
-          return link;
+          const startTime = Date.now();
+          const link = await Link.findOne({ slug })
+            .select('slug originalUrl shortUrl isActive expiresAt maxClicks clicks password')
+            .lean();
+          const duration = Date.now() - startTime;
+          if (duration > 100) {
+            logger.warn(`Slow query detected: Link.findOne (cached) in getLinkBySlug took ${duration}ms`);
+          }
+          return link as unknown as ILinkDocument;
         }
       }
 
-      const link = await Link.findOne({ slug });
+      const startTime = Date.now();
+      const link = await Link.findOne({ slug })
+        .select('slug originalUrl shortUrl isActive expiresAt maxClicks clicks password')
+        .lean();
+      const duration = Date.now() - startTime;
+      if (duration > 100) {
+        logger.warn(`Slow query detected: Link.findOne in getLinkBySlug took ${duration}ms`);
+      }
 
       if (link && redis && redis.isReady) {
         const cacheKey = `link:slug:${slug}`;
@@ -376,7 +403,7 @@ class LinkService {
         await redis.setEx(cacheKey, 24 * 60 * 60, cacheData);
       }
 
-      return link;
+      return link as unknown as ILinkDocument;
     } catch (error) {
       logger.error('Error getting link by slug:', error);
       throw error;
@@ -429,15 +456,20 @@ class LinkService {
       const sortOrder = order === 'asc' ? 1 : -1;
       const sortObj: { [key: string]: 1 | -1 } = { [sortBy]: sortOrder };
 
+      const startTime = Date.now();
       const [links, totalItems] = await Promise.all([
         Link.find(query)
           .sort(sortObj)
           .skip(skip)
           .limit(limitNum)
-          .lean()
-          .select('-password'),
+          .select('-password -qrCode -metadata.ogImage')
+          .lean(),
         Link.countDocuments(query),
       ]);
+      const duration = Date.now() - startTime;
+      if (duration > 100) {
+        logger.warn(`Slow query detected: Link.find in getUserLinks took ${duration}ms`);
+      }
 
       const totalPages = Math.ceil(totalItems / limitNum);
       const hasNextPage = pageNum < totalPages;
@@ -458,6 +490,94 @@ class LinkService {
       };
     } catch (error) {
       logger.error('Get user links error:', error);
+      throw error;
+    }
+  }
+
+  /**
+   * Get user links with cursor-based pagination
+   * More efficient for large datasets and real-time updates
+   * @param userId User ID
+   * @param filters Pagination filters with cursor support
+   * @returns Cursor-paginated response
+   */
+  async getUserLinksCursor(
+    userId: string,
+    filters: GetLinksFilters & { cursor?: string } = {}
+  ): Promise<CursorPaginationResult<ILinkDocument>> {
+    try {
+      const {
+        cursor,
+        limit = 20,
+        sortBy = 'createdAt',
+        order = 'desc',
+        search = '',
+        tags = [],
+        isActive,
+        domain,
+      } = filters;
+
+      const limitNum = Math.min(Math.max(1, limit), 100);
+
+      const query: Record<string, unknown> = { userId: new Types.ObjectId(userId) };
+
+      if (isActive !== undefined) {
+        query.isActive = isActive;
+      }
+
+      if (domain) {
+        query.domain = domain;
+      }
+
+      if (tags.length > 0) {
+        query.tags = { $in: tags };
+      }
+
+      if (search) {
+        query.$or = [
+          { title: { $regex: search, $options: 'i' } },
+          { originalUrl: { $regex: search, $options: 'i' } },
+          { slug: { $regex: search, $options: 'i' } },
+          { description: { $regex: search, $options: 'i' } },
+        ];
+      }
+
+      const options: CursorPaginationOptions = {
+        cursor,
+        limit: limitNum,
+        sortField: sortBy,
+        sortOrder: order,
+      };
+
+      const startTime = Date.now();
+      const result = await paginateWithCursor<ILinkDocument>(
+        Link,
+        query,
+        options
+      );
+      const duration = Date.now() - startTime;
+      if (duration > 100) {
+        logger.warn(`Slow query detected: paginateWithCursor in getUserLinksCursor took ${duration}ms`);
+      }
+
+      // Apply field selection after pagination
+      result.data = result.data.map((link: any) => {
+        const { password, qrCode, metadata, ...rest } = link;
+        return {
+          ...rest,
+          metadata: metadata ? {
+            ogTitle: metadata.ogTitle,
+            ogDescription: metadata.ogDescription,
+            // Exclude ogImage to reduce payload size
+          } : undefined,
+        };
+      });
+
+      logger.info(`Retrieved ${result.data.length} links (cursor-based) for user ${userId}`);
+
+      return result;
+    } catch (error) {
+      logger.error('Get user links cursor error:', error);
       throw error;
     }
   }
@@ -487,9 +607,14 @@ class LinkService {
         }
       }
 
+      const startTime = Date.now();
       const link = await Link.findById(linkId)
-        .lean()
-        .select('-password');
+        .select('-password')
+        .lean();
+      const duration = Date.now() - startTime;
+      if (duration > 100) {
+        logger.warn(`Slow query detected: Link.findById in getLinkById took ${duration}ms`);
+      }
 
       if (!link) {
         throw new NotFoundError('Link not found');
@@ -607,10 +732,17 @@ class LinkService {
         throw new ValidationError('No valid link IDs provided');
       }
 
+      const startTime = Date.now();
       const links = await Link.find({
         _id: { $in: validIds.map((id) => new Types.ObjectId(id)) },
         userId: new Types.ObjectId(userId),
-      });
+      })
+        .select('_id')
+        .lean();
+      const duration = Date.now() - startTime;
+      if (duration > 100) {
+        logger.warn(`Slow query detected: Link.find in bulkDeleteLinks took ${duration}ms`);
+      }
 
       if (links.length === 0) {
         throw new NotFoundError('No links found or you do not have permission');
@@ -700,7 +832,14 @@ class LinkService {
         throw new ValidationError('Invalid link ID format');
       }
 
-      const link = await Link.findById(linkId).lean();
+      const startTime = Date.now();
+      const link = await Link.findById(linkId)
+        .select('userId')
+        .lean();
+      const duration = Date.now() - startTime;
+      if (duration > 100) {
+        logger.warn(`Slow query detected: Link.findById in getLinkAnalyticsSummary took ${duration}ms`);
+      }
 
       if (!link) {
         throw new NotFoundError('Link not found');
@@ -718,7 +857,14 @@ class LinkService {
         if (endDate) (dateQuery.timestamp as Record<string, unknown>).$lte = endDate;
       }
 
-      const analyticsData = await Analytics.find(dateQuery).lean();
+      const analyticsStartTime = Date.now();
+      const analyticsData = await Analytics.find(dateQuery)
+        .select('ip location device browser referrer timestamp')
+        .lean();
+      const analyticsDuration = Date.now() - analyticsStartTime;
+      if (analyticsDuration > 100) {
+        logger.warn(`Slow query detected: Analytics.find in getLinkAnalyticsSummary took ${analyticsDuration}ms`);
+      }
 
       const totalClicks = analyticsData.length;
 
@@ -786,6 +932,45 @@ class LinkService {
       };
     } catch (error) {
       logger.error('Get link analytics summary error:', error);
+      throw error;
+    }
+  }
+
+  /**
+   * Get all unique tags for a user's links
+   * @param userId - User ID
+   * @returns Array of unique tags
+   */
+  async getUserTags(userId: string): Promise<string[]> {
+    try {
+      // Use aggregation to get unique tags
+      const result = await Link.aggregate([
+        {
+          $match: {
+            userId: new Types.ObjectId(userId),
+            isActive: true,
+          },
+        },
+        {
+          $unwind: '$tags',
+        },
+        {
+          $group: {
+            _id: '$tags',
+          },
+        },
+        {
+          $sort: { _id: 1 },
+        },
+      ]);
+
+      const tags = result.map((item) => item._id).filter((tag) => tag && tag.trim());
+
+      logger.info(`Retrieved ${tags.length} unique tags for user ${userId}`);
+
+      return tags;
+    } catch (error) {
+      logger.error('Get user tags error:', error);
       throw error;
     }
   }

@@ -3,6 +3,7 @@ import { authService } from '../services/auth.service';
 import { UnauthorizedError, ForbiddenError } from '../utils/errorHandler';
 import { UserRole } from '../types';
 import { logger } from '../utils/logger';
+import { CacheService } from '../services/cache.service';
 
 /**
  * Extended Request interface with user property
@@ -16,8 +17,9 @@ export interface AuthRequest extends Request {
 }
 
 /**
- * Middleware to authenticate user via JWT token
+ * Middleware to authenticate user via JWT token with caching
  * Expects token in Authorization header as "Bearer <token>"
+ * Caches verified tokens for 5 minutes to reduce DB load
  */
 export const authenticateToken = async (
   req: Request,
@@ -39,15 +41,36 @@ export const authenticateToken = async (
       throw new UnauthorizedError('Invalid token format');
     }
 
-    // Verify token
+    // Create cache key using partial token (first 32 chars for security)
+    const tokenHash = token.substring(0, 32);
+    const cacheKey = `auth:${tokenHash}`;
+
+    // Check cache first
+    const cachedUser = await CacheService.get<{ id: string; email: string; role: string }>(cacheKey);
+
+    if (cachedUser) {
+      // Cache hit - attach user and continue
+      (req as AuthRequest).user = cachedUser;
+      return next();
+    }
+
+    // Cache miss - verify token
     const decoded = authService.verifyAccessToken(token);
 
-    // Attach user to request
-    (req as AuthRequest).user = {
-      id: decoded.id,
-      email: decoded.email,
-      role: decoded.role,
+    // Get full user details
+    const fullUser = await authService.getUserById(decoded.id);
+
+    const userData = {
+      id: fullUser.id,
+      email: fullUser.email,
+      role: fullUser.role,
     };
+
+    // Cache the verified user (TTL: 5 minutes)
+    await CacheService.set(cacheKey, userData, 300);
+
+    // Attach user to request
+    (req as AuthRequest).user = userData;
 
     next();
   } catch (error) {

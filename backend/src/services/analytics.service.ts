@@ -84,7 +84,14 @@ function buildDateFilter(startDate?: Date, endDate?: Date): Record<string, unkno
  * Verify user owns the link
  */
 async function verifyLinkOwnership(linkId: string, userId: string): Promise<void> {
-  const link = await Link.findById(linkId);
+  const startTime = Date.now();
+  const link = await Link.findById(linkId)
+    .select('userId')
+    .lean();
+  const duration = Date.now() - startTime;
+  if (duration > 100) {
+    logger.warn(`Slow query detected: Link.findById in verifyLinkOwnership took ${duration}ms`);
+  }
 
   if (!link) {
     throw new NotFoundError('Link not found');
@@ -123,12 +130,18 @@ export async function getAnalyticsByLink(
     const total = await Analytics.countDocuments(query);
 
     // Get paginated analytics
+    const queryStartTime = Date.now();
     const data = await Analytics.find(query)
       .sort({ timestamp: -1 })
       .skip((page - 1) * limit)
       .limit(limit)
+      .select('timestamp ip location device browser os referrer utm')
       .lean()
       .exec();
+    const queryDuration = Date.now() - queryStartTime;
+    if (queryDuration > 100) {
+      logger.warn(`Slow query detected: Analytics.find in getAnalyticsByLink took ${queryDuration}ms`);
+    }
 
     const totalPages = Math.ceil(total / limit);
 
@@ -193,7 +206,12 @@ export async function getAnalyticsSummary(
     Object.assign(matchStage, buildDateFilter(startDate, endDate));
 
     // Get total clicks
+    const countStartTime = Date.now();
     const totalClicks = await Analytics.countDocuments(matchStage);
+    const countDuration = Date.now() - countStartTime;
+    if (countDuration > 100) {
+      logger.warn(`Slow query detected: Analytics.countDocuments in getAnalyticsSummary took ${countDuration}ms`);
+    }
 
     // Get unique visitors from Redis
     const redis = getRedisClient();
@@ -201,6 +219,7 @@ export async function getAnalyticsSummary(
     const uniqueVisitors = redis ? await redis.sCard(uniqueVisitorsKey) : 0;
 
     // Get clicks by date (daily breakdown)
+    const clicksDateStartTime = Date.now();
     const clicksByDate = await Analytics.aggregate([
       { $match: matchStage },
       {
@@ -212,11 +231,15 @@ export async function getAnalyticsSummary(
       { $sort: { _id: 1 } },
       { $project: { date: '$_id', clicks: 1, _id: 0 } },
     ]);
+    const clicksDateDuration = Date.now() - clicksDateStartTime;
+    if (clicksDateDuration > 100) {
+      logger.warn(`Slow query detected: Analytics.aggregate (clicksByDate) took ${clicksDateDuration}ms`);
+    }
 
-    // Get top 10 countries
+    // Get top 10 countries (optimized with early $match)
+    const countriesStartTime = Date.now();
     const topCountries = await Analytics.aggregate([
-      { $match: matchStage },
-      { $match: { 'location.country': { $ne: null } } },
+      { $match: { ...matchStage, 'location.country': { $ne: null } } },
       {
         $group: {
           _id: '$location.country',
@@ -238,6 +261,10 @@ export async function getAnalyticsSummary(
         },
       },
     ]);
+    const countriesDuration = Date.now() - countriesStartTime;
+    if (countriesDuration > 100) {
+      logger.warn(`Slow query detected: Analytics.aggregate (topCountries) took ${countriesDuration}ms`);
+    }
 
     // Get top 10 devices
     const topDevices = await Analytics.aggregate([
@@ -423,10 +450,10 @@ export async function getGeographicStats(
 
     const totalClicks = await Analytics.countDocuments(matchStage);
 
-    // Clicks by country with coordinates
+    // Clicks by country with coordinates (optimized with early $match)
+    const countryStartTime = Date.now();
     const clicksByCountry = await Analytics.aggregate([
-      { $match: matchStage },
-      { $match: { 'location.country': { $ne: null } } },
+      { $match: { ...matchStage, 'location.country': { $ne: null } } },
       {
         $group: {
           _id: '$location.country',
@@ -453,11 +480,14 @@ export async function getGeographicStats(
         },
       },
     ]);
+    const countryDuration = Date.now() - countryStartTime;
+    if (countryDuration > 100) {
+      logger.warn(`Slow query detected: Analytics.aggregate (clicksByCountry) took ${countryDuration}ms`);
+    }
 
-    // Clicks by region
+    // Clicks by region (optimized with early $match)
     const clicksByRegion = await Analytics.aggregate([
-      { $match: matchStage },
-      { $match: { 'location.region': { $ne: null } } },
+      { $match: { ...matchStage, 'location.region': { $ne: null } } },
       {
         $group: {
           _id: {
@@ -482,10 +512,9 @@ export async function getGeographicStats(
       },
     ]);
 
-    // Clicks by city
+    // Clicks by city (optimized with early $match)
     const clicksByCity = await Analytics.aggregate([
-      { $match: matchStage },
-      { $match: { 'location.city': { $ne: null } } },
+      { $match: { ...matchStage, 'location.city': { $ne: null } } },
       {
         $group: {
           _id: {
@@ -746,10 +775,10 @@ export async function getReferrerStats(
 
     const totalClicks = await Analytics.countDocuments(matchStage);
 
-    // Top referrer domains
+    // Top referrer domains (optimized with early $match)
+    const referrerStartTime = Date.now();
     const topReferrers = await Analytics.aggregate([
-      { $match: matchStage },
-      { $match: { 'referrer.domain': { $ne: null } } },
+      { $match: { ...matchStage, 'referrer.domain': { $ne: null } } },
       {
         $group: {
           _id: '$referrer.domain',
@@ -771,6 +800,10 @@ export async function getReferrerStats(
         },
       },
     ]);
+    const referrerDuration = Date.now() - referrerStartTime;
+    if (referrerDuration > 100) {
+      logger.warn(`Slow query detected: Analytics.aggregate (topReferrers) took ${referrerDuration}ms`);
+    }
 
     // Referrer type breakdown
     const referrerTypeBreakdown = await Analytics.aggregate([
@@ -789,10 +822,9 @@ export async function getReferrerStats(
       },
     ]);
 
-    // UTM campaign performance
+    // UTM campaign performance (optimized with early $match)
     const utmCampaigns = await Analytics.aggregate([
-      { $match: matchStage },
-      { $match: { 'utm.campaign': { $ne: null } } },
+      { $match: { ...matchStage, 'utm.campaign': { $ne: null } } },
       {
         $group: {
           _id: {
@@ -879,6 +911,7 @@ export async function getTimelineStats(
     const dateFormat = dateFormats[period];
 
     // Get timeline data
+    const timelineStartTime = Date.now();
     const timeline = await Analytics.aggregate([
       { $match: matchStage },
       {
@@ -890,6 +923,10 @@ export async function getTimelineStats(
       { $sort: { _id: 1 } },
       { $project: { period: '$_id', clicks: 1, _id: 0 } },
     ]);
+    const timelineDuration = Date.now() - timelineStartTime;
+    if (timelineDuration > 100) {
+      logger.warn(`Slow query detected: Analytics.aggregate (timeline ${period}) took ${timelineDuration}ms`);
+    }
 
     // Determine cache TTL based on period
     const cacheTTL =
@@ -947,7 +984,14 @@ export async function getUserAnalytics(userId: string): Promise<UserAnalytics> {
 
     // Get unique visitors from Redis (sum across all user's links)
     const redis = getRedisClient();
-    const userLinks = await Link.find({ userId: new Types.ObjectId(userId) }).select('_id');
+    const linksStartTime = Date.now();
+    const userLinks = await Link.find({ userId: new Types.ObjectId(userId) })
+      .select('_id')
+      .lean();
+    const linksDuration = Date.now() - linksStartTime;
+    if (linksDuration > 100) {
+      logger.warn(`Slow query detected: Link.find in getUserAnalytics took ${linksDuration}ms`);
+    }
     let uniqueVisitors = 0;
 
     for (const link of userLinks) {
@@ -988,10 +1032,9 @@ export async function getUserAnalytics(userId: string): Promise<UserAnalytics> {
       },
     ]);
 
-    // Overall geographic distribution
+    // Overall geographic distribution (optimized with early $match)
     const geoDistribution = await Analytics.aggregate([
-      { $match: matchStage },
-      { $match: { 'location.country': { $ne: null } } },
+      { $match: { ...matchStage, 'location.country': { $ne: null } } },
       { $group: { _id: '$location.country', clicks: { $sum: 1 } } },
       { $sort: { clicks: -1 } },
       { $limit: 10 },
@@ -1024,10 +1067,9 @@ export async function getUserAnalytics(userId: string): Promise<UserAnalytics> {
       },
     ]);
 
-    // Overall browser stats
+    // Overall browser stats (optimized with early $match)
     const browserStats = await Analytics.aggregate([
-      { $match: matchStage },
-      { $match: { 'browser.name': { $ne: null } } },
+      { $match: { ...matchStage, 'browser.name': { $ne: null } } },
       { $group: { _id: '$browser.name', clicks: { $sum: 1 } } },
       { $sort: { clicks: -1 } },
       { $limit: 10 },
@@ -1095,9 +1137,16 @@ export async function compareLinks(
 ): Promise<CompareLinksResult> {
   try {
     // Verify all links belong to the user
+    const linksStartTime = Date.now();
     const links = await Link.find({
       _id: { $in: linkIds.map((id) => new Types.ObjectId(id)) },
-    });
+    })
+      .select('userId slug shortUrl title')
+      .lean();
+    const linksDuration = Date.now() - linksStartTime;
+    if (linksDuration > 100) {
+      logger.warn(`Slow query detected: Link.find in compareLinks took ${linksDuration}ms`);
+    }
 
     if (links.length !== linkIds.length) {
       throw new NotFoundError('One or more links not found');
@@ -1260,7 +1309,15 @@ export async function exportAnalyticsJSON(
     await verifyLinkOwnership(linkId, userId);
 
     // Get link info for filename
-    const link = await Link.findById(linkId);
+    const linkStartTime = Date.now();
+    const link = await Link.findById(linkId)
+      .select('slug')
+      .lean();
+    const linkDuration = Date.now() - linkStartTime;
+    if (linkDuration > 100) {
+      logger.warn(`Slow query detected: Link.findById in exportAnalyticsJSON took ${linkDuration}ms`);
+    }
+
     if (!link) {
       throw new NotFoundError('Link not found');
     }
@@ -1275,11 +1332,16 @@ export async function exportAnalyticsJSON(
     const totalRecords = await Analytics.countDocuments(query);
 
     // Get analytics data (limit to 10000 records for JSON)
+    const analyticsStartTime = Date.now();
     const analytics = await Analytics.find(query)
       .sort({ timestamp: -1 })
       .limit(10000)
       .lean()
       .exec();
+    const analyticsDuration = Date.now() - analyticsStartTime;
+    if (analyticsDuration > 100) {
+      logger.warn(`Slow query detected: Analytics.find in exportAnalyticsJSON took ${analyticsDuration}ms`);
+    }
 
     // Generate JSON
     const jsonData = exportAnalyticsToJSON(analytics as unknown as IAnalyticsDocument[], {
@@ -1351,7 +1413,14 @@ export async function getTrendingLinks(
     }
 
     // Get user's links
-    const userLinks = await Link.find({ userId: new Types.ObjectId(userId) }).select('_id');
+    const linksStartTime = Date.now();
+    const userLinks = await Link.find({ userId: new Types.ObjectId(userId) })
+      .select('_id')
+      .lean();
+    const linksDuration = Date.now() - linksStartTime;
+    if (linksDuration > 100) {
+      logger.warn(`Slow query detected: Link.find in getTrendingLinks took ${linksDuration}ms`);
+    }
     const linkIds = userLinks.map((link) => link._id);
 
     if (linkIds.length === 0) {
@@ -1439,7 +1508,14 @@ export async function getTrendingLinks(
     // Get link details
     const enrichedTrending = await Promise.all(
       limitedTrending.map(async (item) => {
-        const link = await Link.findById(item.linkId);
+        const linkStartTime = Date.now();
+        const link = await Link.findById(item.linkId)
+          .select('slug shortUrl title')
+          .lean();
+        const linkDuration = Date.now() - linkStartTime;
+        if (linkDuration > 100) {
+          logger.warn(`Slow query detected: Link.findById (enrichment) in getTrendingLinks took ${linkDuration}ms`);
+        }
         return {
           ...item,
           slug: link?.slug,
@@ -1485,6 +1561,7 @@ export async function getPerformanceMetrics(linkId: string, userId: string): Pro
     const totalClicks = await Analytics.countDocuments(matchStage);
 
     // Peak traffic hours (0-23)
+    const hourlyStartTime = Date.now();
     const hourlyDistribution = await Analytics.aggregate([
       { $match: matchStage },
       {
@@ -1495,6 +1572,10 @@ export async function getPerformanceMetrics(linkId: string, userId: string): Pro
       },
       { $sort: { clicks: -1 } },
     ]);
+    const hourlyDuration = Date.now() - hourlyStartTime;
+    if (hourlyDuration > 100) {
+      logger.warn(`Slow query detected: Analytics.aggregate (hourlyDistribution) took ${hourlyDuration}ms`);
+    }
 
     const peakHour = hourlyDistribution.length > 0 ? hourlyDistribution[0]._id : null;
 
@@ -1601,9 +1682,16 @@ interface CustomReport {
 export async function generateCustomReport(userId: string, config: ReportConfig): Promise<CustomReport> {
   try {
     // Verify all links belong to the user
+    const linksStartTime = Date.now();
     const links = await Link.find({
       _id: { $in: config.linkIds.map((id: string) => new Types.ObjectId(id)) },
-    });
+    })
+      .select('userId slug shortUrl title')
+      .lean();
+    const linksDuration = Date.now() - linksStartTime;
+    if (linksDuration > 100) {
+      logger.warn(`Slow query detected: Link.find in generateCustomReport took ${linksDuration}ms`);
+    }
 
     if (links.length !== config.linkIds.length) {
       throw new NotFoundError('One or more links not found');
@@ -1666,8 +1754,7 @@ export async function generateCustomReport(userId: string, config: ReportConfig)
       // Include geographic data if requested
       if (config.includeGeo) {
         const geoStats = await Analytics.aggregate([
-          { $match: linkMatchStage },
-          { $match: { 'location.country': { $ne: null } } },
+          { $match: { ...linkMatchStage, 'location.country': { $ne: null } } },
           {
             $group: {
               _id: '$location.country',
@@ -1718,8 +1805,7 @@ export async function generateCustomReport(userId: string, config: ReportConfig)
       // Include referrer data if requested
       if (config.includeReferrers) {
         const referrerStats = await Analytics.aggregate([
-          { $match: linkMatchStage },
-          { $match: { 'referrer.domain': { $ne: null } } },
+          { $match: { ...linkMatchStage, 'referrer.domain': { $ne: null } } },
           {
             $group: {
               _id: '$referrer.domain',
@@ -1775,7 +1861,14 @@ export async function getAnalyticsAlerts(userId: string): Promise<unknown[]> {
     logger.debug(`Cache MISS for analytics alerts: ${userId}`);
 
     // Get user's links
-    const userLinks = await Link.find({ userId: new Types.ObjectId(userId) }).select('_id slug');
+    const linksStartTime = Date.now();
+    const userLinks = await Link.find({ userId: new Types.ObjectId(userId) })
+      .select('_id slug')
+      .lean();
+    const linksDuration = Date.now() - linksStartTime;
+    if (linksDuration > 100) {
+      logger.warn(`Slow query detected: Link.find in getAnalyticsAlerts took ${linksDuration}ms`);
+    }
     const linkIds = userLinks.map((link) => link._id);
 
     if (linkIds.length === 0) {

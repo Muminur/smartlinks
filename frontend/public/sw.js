@@ -1,5 +1,6 @@
 // Service Worker for Shortlinks PWA
-const CACHE_NAME = 'shortlinks-v1';
+const SW_VERSION = '2.0.0';
+const CACHE_NAME = `shortlinks-cache-v${SW_VERSION}`;
 const OFFLINE_URL = '/offline';
 
 // Assets to cache immediately on install
@@ -10,6 +11,35 @@ const PRECACHE_ASSETS = [
   '/icons/icon-192x192.png',
   '/icons/icon-512x512.png',
 ];
+
+// OAuth paths that should NEVER be handled by service worker
+const OAUTH_PATHS = [
+  '/auth/callback',
+  '/auth/callback/google',
+  '/auth/callback/github',
+  '/api/auth/callback',
+  '/api/auth/google',
+  '/api/auth/github',
+  '/auth/google',
+  '/auth/github',
+];
+
+// Check if URL should be handled by service worker
+const shouldHandleRequest = (url) => {
+  const path = new URL(url).pathname;
+
+  // Never handle OAuth paths
+  if (OAUTH_PATHS.some(oauthPath => path.startsWith(oauthPath))) {
+    return false;
+  }
+
+  // Never handle API requests
+  if (path.startsWith('/api/')) {
+    return false;
+  }
+
+  return true;
+};
 
 // Install event - precache essential assets
 self.addEventListener('install', (event) => {
@@ -23,19 +53,34 @@ self.addEventListener('install', (event) => {
   self.skipWaiting();
 });
 
+// Notify clients of update
+const notifyClientsOfUpdate = async () => {
+  const clients = await self.clients.matchAll({ type: 'window' });
+  clients.forEach(client => {
+    client.postMessage({
+      type: 'SW_UPDATE_AVAILABLE',
+      version: SW_VERSION,
+    });
+  });
+};
+
 // Activate event - clean up old caches
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((cacheNames) => {
-      return Promise.all(
-        cacheNames
-          .filter((cacheName) => cacheName !== CACHE_NAME)
-          .map((cacheName) => caches.delete(cacheName))
-      );
-    })
+    Promise.all([
+      // Clean old caches
+      caches.keys().then(keys => {
+        return Promise.all(
+          keys.filter(key => key !== CACHE_NAME)
+            .map(key => caches.delete(key))
+        );
+      }),
+      // Notify about update
+      notifyClientsOfUpdate(),
+      // Take control immediately
+      self.clients.claim(),
+    ])
   );
-  // Take control of all pages immediately
-  self.clients.claim();
 });
 
 // Fetch event - network-first strategy with cache fallback
@@ -43,13 +88,18 @@ self.addEventListener('fetch', (event) => {
   const { request } = event;
   const url = new URL(request.url);
 
+  // Early exit for OAuth and API paths
+  if (!shouldHandleRequest(request.url)) {
+    return; // Let browser handle it
+  }
+
   // Skip non-GET requests
   if (request.method !== 'GET') {
     return;
   }
 
-  // Skip API requests and external URLs
-  if (url.pathname.startsWith('/api/') || url.origin !== self.location.origin) {
+  // Skip external URLs
+  if (url.origin !== self.location.origin) {
     return;
   }
 
@@ -193,4 +243,11 @@ async function syncPendingLinks() {
   }
 }
 
-console.log('[ServiceWorker] Service Worker loaded');
+// Handle skip waiting message
+self.addEventListener('message', (event) => {
+  if (event.data?.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
+});
+
+console.log(`[ServiceWorker] Service Worker v${SW_VERSION} loaded`);

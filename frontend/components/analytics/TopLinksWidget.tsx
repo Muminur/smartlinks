@@ -1,14 +1,19 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { TrendingUp, TrendingDown, Link2, ExternalLink } from 'lucide-react';
-import { Line, LineChart, ResponsiveContainer } from 'recharts';
 import { API_ENDPOINTS } from '@/lib/constants';
 import api from '@/lib/axios';
 import type { DateRange, TopLink } from '@/types/analytics';
 import { cn } from '@/lib/utils';
+
+// Dynamically import Recharts components
+const Line = dynamic(() => import('recharts').then((mod) => mod.Line), { ssr: false });
+const LineChart = dynamic(() => import('recharts').then((mod) => mod.LineChart), { ssr: false });
+const ResponsiveContainer = dynamic(() => import('recharts').then((mod) => mod.ResponsiveContainer), { ssr: false });
 
 interface TopLinksWidgetProps {
   dateRange: DateRange;

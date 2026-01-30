@@ -5,6 +5,17 @@ import { ApiResponse } from '../types';
 import { logger } from '../utils/logger';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { ValidationError } from '../utils/errorHandler';
+import { CacheService } from '../services/cache.service';
+import { isSlugAvailable, isReservedSlug } from '../utils/slugGenerator';
+import crypto from 'crypto';
+
+/**
+ * Create hash from query parameters for cache key
+ */
+function createQueryHash(query: Record<string, unknown>): string {
+  const queryString = JSON.stringify(query);
+  return crypto.createHash('md5').update(queryString).digest('hex');
+}
 
 /**
  * Shorten a URL - Public endpoint for anonymous users
@@ -87,6 +98,9 @@ export const shortenUrlController = async (
     // Create shortened link
     const link = await linkService.shortenUrl(userId, linkData);
 
+    // Invalidate user's link list cache
+    await invalidateUserLinksCache(userId);
+
     const response: ApiResponse = {
       success: true,
       data: { link },
@@ -103,6 +117,7 @@ export const shortenUrlController = async (
 /**
  * Get all links for authenticated user with filters and pagination
  * GET /api/links
+ * Supports both offset-based pagination (page/limit) and cursor-based pagination (cursor)
  */
 export const getLinksController = async (
   req: Request,
@@ -127,6 +142,7 @@ export const getLinksController = async (
 
     // Extract query parameters
     const {
+      cursor, // If cursor is provided, use cursor-based pagination
       page = '1',
       limit = '20',
       sortBy = 'createdAt',
@@ -136,18 +152,6 @@ export const getLinksController = async (
       isActive,
       domain,
     } = req.query;
-
-    // Parse and validate parameters
-    const pageNum = parseInt(page as string, 10);
-    const limitNum = parseInt(limit as string, 10);
-
-    if (isNaN(pageNum) || pageNum < 1) {
-      throw new ValidationError('Invalid page number');
-    }
-
-    if (isNaN(limitNum) || limitNum < 1) {
-      throw new ValidationError('Invalid limit number');
-    }
 
     // Parse tags (can be comma-separated string or array)
     let tagsArray: string[] = [];
@@ -165,25 +169,83 @@ export const getLinksController = async (
       isActiveFilter = isActive === 'true' || isActive === '1';
     }
 
-    // Get links from service
-    const result = await linkService.getUserLinks(userId, {
-      page: pageNum,
-      limit: limitNum,
-      sortBy: sortBy as string,
-      order: (order as string).toLowerCase() === 'asc' ? 'asc' : 'desc',
-      search: search as string,
-      tags: tagsArray,
-      isActive: isActiveFilter,
-      domain: domain as string,
-    });
+    // Parse limit
+    const limitNum = parseInt(limit as string, 10);
+    if (isNaN(limitNum) || limitNum < 1) {
+      throw new ValidationError('Invalid limit number');
+    }
 
-    const response: ApiResponse = {
-      success: true,
-      data: result,
-      message: `Retrieved ${result.data.length} links`,
-    };
+    // Create cache key from query parameters
+    const queryHash = createQueryHash(req.query);
+    const cacheKey = `user:${userId}:links:${queryHash}`;
 
-    res.status(200).json(response);
+    // Check cache first
+    const cached = await CacheService.get<ApiResponse>(cacheKey);
+    if (cached) {
+      res.setHeader('X-Cache', 'HIT');
+      res.status(200).json(cached);
+      return;
+    }
+
+    // Use cursor-based pagination if cursor is provided, otherwise use offset-based
+    if (cursor && typeof cursor === 'string') {
+      // Cursor-based pagination
+      const result = await linkService.getUserLinksCursor(userId, {
+        cursor: cursor as string,
+        limit: limitNum,
+        sortBy: sortBy as string,
+        order: (order as string).toLowerCase() === 'asc' ? 'asc' : 'desc',
+        search: search as string,
+        tags: tagsArray,
+        isActive: isActiveFilter,
+        domain: domain as string,
+      });
+
+      const response: ApiResponse = {
+        success: true,
+        data: result,
+        message: `Retrieved ${result.data.length} links (cursor-based pagination)`,
+      };
+
+      // Cache response (only for non-empty results)
+      if (result.data.length > 0) {
+        await CacheService.set(cacheKey, response, 30); // 30 seconds TTL
+      }
+
+      res.setHeader('X-Cache', 'MISS');
+      res.status(200).json(response);
+    } else {
+      // Offset-based pagination (traditional)
+      const pageNum = parseInt(page as string, 10);
+      if (isNaN(pageNum) || pageNum < 1) {
+        throw new ValidationError('Invalid page number');
+      }
+
+      const result = await linkService.getUserLinks(userId, {
+        page: pageNum,
+        limit: limitNum,
+        sortBy: sortBy as string,
+        order: (order as string).toLowerCase() === 'asc' ? 'asc' : 'desc',
+        search: search as string,
+        tags: tagsArray,
+        isActive: isActiveFilter,
+        domain: domain as string,
+      });
+
+      const response: ApiResponse = {
+        success: true,
+        data: result,
+        message: `Retrieved ${result.data.length} links`,
+      };
+
+      // Cache response (only for non-empty results)
+      if (result.data.length > 0) {
+        await CacheService.set(cacheKey, response, 30); // 30 seconds TTL
+      }
+
+      res.setHeader('X-Cache', 'MISS');
+      res.status(200).json(response);
+    }
   } catch (error) {
     logger.error('Get links controller error:', error);
     next(error);
@@ -286,6 +348,12 @@ export const updateLinkController = async (
     // Update link
     const updatedLink = await linkService.updateLink(id, userId, updateData);
 
+    // Invalidate caches
+    await invalidateUserLinksCache(userId);
+    if (updatedLink.slug) {
+      await CacheService.invalidateLinkCacheWithPubSub(updatedLink.slug, userId);
+    }
+
     const response: ApiResponse = {
       success: true,
       data: { link: updatedLink },
@@ -332,6 +400,9 @@ export const deleteLinkController = async (
 
     // Delete link
     await linkService.deleteLink(id, userId, hardDelete);
+
+    // Invalidate caches
+    await invalidateUserLinksCache(userId);
 
     const response: ApiResponse = {
       success: true,
@@ -380,6 +451,9 @@ export const bulkDeleteController = async (
     // Delete links
     const deletedCount = await linkService.bulkDeleteLinks(linkIds, userId, hard);
 
+    // Invalidate caches
+    await invalidateUserLinksCache(userId);
+
     const response: ApiResponse = {
       success: true,
       data: { deletedCount },
@@ -422,6 +496,12 @@ export const toggleLinkStatusController = async (
 
     // Toggle link status
     const updatedLink = await linkService.toggleLinkStatus(id, userId);
+
+    // Invalidate caches
+    await invalidateUserLinksCache(userId);
+    if (updatedLink.slug) {
+      await CacheService.invalidateLinkCacheWithPubSub(updatedLink.slug, userId);
+    }
 
     const response: ApiResponse = {
       success: true,
@@ -615,4 +695,106 @@ export const getUrlPreviewController = async (
     logger.error('Get URL preview controller error:', error);
     next(error);
   }
+};
+
+/**
+ * Check if a custom slug is available
+ * GET /api/links/check-slug/:slug
+ */
+export const checkSlugAvailabilityController = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> => {
+  try {
+    const { slug } = req.params;
+
+    if (!slug || typeof slug !== 'string') {
+      throw new ValidationError('Slug is required');
+    }
+
+    // Validate slug format
+    const slugRegex = /^[a-zA-Z0-9-_]+$/;
+    if (slug.length < 3 || slug.length > 50 || !slugRegex.test(slug)) {
+      const response: ApiResponse = {
+        success: true,
+        data: { available: false, reason: 'Invalid slug format' },
+      };
+      res.status(200).json(response);
+      return;
+    }
+
+    // Check if slug is reserved
+    if (isReservedSlug(slug)) {
+      const response: ApiResponse = {
+        success: true,
+        data: { available: false, reason: 'This slug is reserved' },
+      };
+      res.status(200).json(response);
+      return;
+    }
+
+    // Check database availability
+    const available = await isSlugAvailable(slug);
+
+    const response: ApiResponse = {
+      success: true,
+      data: { available },
+    };
+
+    res.status(200).json(response);
+  } catch (error) {
+    logger.error('Check slug availability controller error:', error);
+    next(error);
+  }
+};
+
+/**
+ * Get all unique tags for authenticated user's links
+ * GET /api/links/tags
+ */
+export const getTagsController = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> => {
+  try {
+    const authReq = req as AuthRequest;
+    const userId = authReq.user?.id;
+
+    if (!userId) {
+      const response: ApiResponse = {
+        success: false,
+        error: {
+          code: 'UNAUTHORIZED',
+          message: 'User not authenticated',
+        },
+      };
+      res.status(401).json(response);
+      return;
+    }
+
+    // Get distinct tags from user's links using aggregation
+    const tags = await linkService.getUserTags(userId);
+
+    const response: ApiResponse = {
+      success: true,
+      data: tags,
+    };
+
+    res.status(200).json(response);
+  } catch (error) {
+    logger.error('Get tags controller error:', error);
+    next(error);
+  }
+};
+
+/**
+ * Helper function to invalidate user links cache
+ * Call this after creating, updating, or deleting links
+ */
+export const invalidateUserLinksCache = async (userId: string): Promise<void> => {
+  await CacheService.publishInvalidation({
+    pattern: `user:${userId}:links:*`,
+  });
 };

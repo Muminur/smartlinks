@@ -27,15 +27,16 @@ interface NavItem {
   href: string;
   icon: React.ComponentType<{ className?: string }>;
   badge?: number;
+  prefetch?: boolean; // Enable prefetching for critical routes
 }
 
 const navigation: NavItem[] = [
-  { name: 'Dashboard', href: '/dashboard', icon: Home },
-  { name: 'My Links', href: '/dashboard/links', icon: LinkIcon },
-  { name: 'Analytics', href: '/dashboard/analytics', icon: BarChart },
-  { name: 'Domains', href: '/dashboard/domains', icon: Globe },
-  { name: 'Settings', href: '/dashboard/settings', icon: Settings },
-  { name: 'Billing', href: '/dashboard/billing', icon: CreditCard },
+  { name: 'Dashboard', href: '/dashboard', icon: Home, prefetch: true },
+  { name: 'My Links', href: '/dashboard/links', icon: LinkIcon, prefetch: true },
+  { name: 'Analytics', href: '/dashboard/analytics', icon: BarChart, prefetch: true },
+  { name: 'Domains', href: '/dashboard/domains', icon: Globe, prefetch: false },
+  { name: 'Settings', href: '/dashboard/settings', icon: Settings, prefetch: false },
+  { name: 'Billing', href: '/dashboard/billing', icon: CreditCard, prefetch: false },
 ];
 
 export function Sidebar() {
@@ -113,6 +114,7 @@ export function Sidebar() {
               <Link
                 key={item.name}
                 href={item.href}
+                prefetch={item.prefetch ?? true}
                 className={cn(
                   'group relative flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-all',
                   isActive

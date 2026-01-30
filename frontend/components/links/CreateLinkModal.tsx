@@ -40,6 +40,7 @@ import {
 } from '@/hooks/useLinks';
 import { debounce } from '@/lib/utils';
 import { toast } from 'sonner';
+import type { CreateLinkData } from '@/types';
 
 interface CreateLinkModalProps {
   open: boolean;
@@ -87,23 +88,27 @@ export function CreateLinkModal({
   const customSlug = watch('customSlug');
   const hasPassword = watch('password');
 
-  // Debounced slug availability check
+  // Stable reference to mutation function
+  const checkSlugRef = React.useRef(checkSlugMutation);
+  checkSlugRef.current = checkSlugMutation;
+
+  // Debounced slug availability check - stable reference, no mutation in deps
   const checkSlugDebounced = React.useMemo(
     () =>
-      debounce((slug) => {
+      debounce(((slug: string) => {
         if (!slug || typeof slug !== 'string' || slug.length < 3) {
           setCustomSlugStatus('idle');
           return;
         }
 
         setCustomSlugStatus('checking');
-        checkSlugMutation.mutateAsync(slug).then((result) => {
+        checkSlugRef.current.mutateAsync(slug).then((result) => {
           setCustomSlugStatus(result.available ? 'available' : 'unavailable');
         }).catch(() => {
           setCustomSlugStatus('idle');
         });
-      }, 500),
-    [checkSlugMutation]
+      }) as (...args: unknown[]) => unknown, 500),
+    [] // Empty deps - uses ref for mutation
   );
 
   // Watch custom slug and check availability
@@ -115,12 +120,16 @@ export function CreateLinkModal({
     }
   }, [customSlug, checkSlugDebounced]);
 
+  // Stable reference to preview mutation
+  const getPreviewRef = React.useRef(getPreviewMutation);
+  getPreviewRef.current = getPreviewMutation;
+
   // Fetch URL metadata when URL changes
   React.useEffect(() => {
     if (originalUrl && originalUrl.length > 10) {
       const timeoutId = setTimeout(async () => {
         try {
-          const metadata = await getPreviewMutation.mutateAsync(originalUrl);
+          const metadata = await getPreviewRef.current.mutateAsync(originalUrl);
           setUrlMetadata(metadata);
 
           // Auto-fill title if empty
@@ -135,10 +144,37 @@ export function CreateLinkModal({
       return () => clearTimeout(timeoutId);
     }
     return undefined;
-  }, [originalUrl, getPreviewMutation, setValue, watch]);
+  }, [originalUrl, setValue, watch]);
 
   const onSubmit = async (data: CreateLinkFormData) => {
-    createMutation.mutate(data, {
+    // Clean form data before sending - remove empty strings and NaN values
+    const cleanData: Record<string, unknown> = {
+      originalUrl: data.originalUrl,
+    };
+
+    if (data.customSlug && data.customSlug.trim() !== '') {
+      cleanData.customSlug = data.customSlug.trim();
+    }
+    if (data.title && data.title.trim() !== '') {
+      cleanData.title = data.title.trim();
+    }
+    if (data.description && data.description.trim() !== '') {
+      cleanData.description = data.description.trim();
+    }
+    if (data.expiresAt && data.expiresAt !== '') {
+      cleanData.expiresAt = data.expiresAt;
+    }
+    if (data.maxClicks && !isNaN(data.maxClicks) && data.maxClicks > 0) {
+      cleanData.maxClicks = data.maxClicks;
+    }
+    if (data.password && data.password.trim() !== '') {
+      cleanData.password = data.password.trim();
+    }
+    if (data.generateQR) {
+      cleanData.generateQR = true;
+    }
+
+    createMutation.mutate(cleanData as unknown as CreateLinkData, {
       onSuccess: (link) => {
         toast.success('Link created successfully!');
         reset();

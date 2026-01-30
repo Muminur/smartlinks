@@ -1,13 +1,23 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Monitor, Smartphone, Globe } from 'lucide-react';
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import { API_ENDPOINTS, CHART_COLORS_ARRAY } from '@/lib/constants';
 import api from '@/lib/axios';
 import type { DateRange, DeviceData, BrowserData, OSData } from '@/types/analytics';
+
+// Dynamically import Recharts components
+const BarChart = dynamic(() => import('recharts').then((mod) => mod.BarChart), { ssr: false });
+const Bar = dynamic(() => import('recharts').then((mod) => mod.Bar), { ssr: false });
+const XAxis = dynamic(() => import('recharts').then((mod) => mod.XAxis), { ssr: false });
+const YAxis = dynamic(() => import('recharts').then((mod) => mod.YAxis), { ssr: false });
+const CartesianGrid = dynamic(() => import('recharts').then((mod) => mod.CartesianGrid), { ssr: false });
+const Tooltip = dynamic(() => import('recharts').then((mod) => mod.Tooltip), { ssr: false });
+const ResponsiveContainer = dynamic(() => import('recharts').then((mod) => mod.ResponsiveContainer), { ssr: false });
+const Cell = dynamic(() => import('recharts').then((mod) => mod.Cell), { ssr: false });
 
 interface DeviceStatsChartsProps {
   linkId: string;
@@ -39,8 +49,8 @@ function DeviceChart({ data, isLoading }: { data?: DeviceData[]; isLoading: bool
             border: '1px solid hsl(var(--border))',
             borderRadius: '8px',
           }}
-          formatter={(value: number) => [
-            `${value.toLocaleString()} (${data.find(d => d.clicks === value)?.percentage.toFixed(1)}%)`,
+          formatter={(value) => [
+            `${Number(value).toLocaleString()} (${data.find(d => d.clicks === Number(value))?.percentage.toFixed(1)}%)`,
             'Clicks',
           ]}
         />
@@ -79,8 +89,8 @@ function BrowserChart({ data, isLoading }: { data?: BrowserData[]; isLoading: bo
             border: '1px solid hsl(var(--border))',
             borderRadius: '8px',
           }}
-          formatter={(value: number) => [
-            `${value.toLocaleString()} (${data.find(d => d.clicks === value)?.percentage.toFixed(1)}%)`,
+          formatter={(value) => [
+            `${Number(value).toLocaleString()} (${data.find(d => d.clicks === Number(value))?.percentage.toFixed(1)}%)`,
             'Clicks',
           ]}
         />
@@ -119,8 +129,8 @@ function OSChart({ data, isLoading }: { data?: OSData[]; isLoading: boolean }) {
             border: '1px solid hsl(var(--border))',
             borderRadius: '8px',
           }}
-          formatter={(value: number) => [
-            `${value.toLocaleString()} (${data.find(d => d.clicks === value)?.percentage.toFixed(1)}%)`,
+          formatter={(value) => [
+            `${Number(value).toLocaleString()} (${data.find(d => d.clicks === Number(value))?.percentage.toFixed(1)}%)`,
             'Clicks',
           ]}
         />

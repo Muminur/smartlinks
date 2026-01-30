@@ -350,6 +350,260 @@ class EmailService {
       logger.warn('Password changed notification failed but continuing (non-critical)');
     }
   }
+
+  async sendSubscriptionUpgradeEmail(user: IUserDocument, plan: { name: string; price: number }): Promise<void> {
+    const dashboardUrl = `${config.FRONTEND_URL}/dashboard/billing`;
+
+    const mailOptions = {
+      from: `"Shortlinks" <${config.EMAIL_FROM}>`,
+      to: user.email,
+      subject: `Welcome to ${plan.name}!`,
+      html: `
+        <!DOCTYPE html>
+        <html>
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1.0">
+            <title>Subscription Upgraded</title>
+          </head>
+          <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
+            <div style="background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); padding: 30px; text-align: center; border-radius: 10px 10px 0 0;">
+              <h1 style="color: white; margin: 0;">Welcome to ${plan.name}!</h1>
+            </div>
+            <div style="background: #f9f9f9; padding: 30px; border-radius: 0 0 10px 10px;">
+              <h2 style="color: #667eea;">Hello ${user.name},</h2>
+              <p>Your subscription has been upgraded to <strong>${plan.name}</strong>. You now have access to all premium features!</p>
+              <div style="text-align: center; margin: 30px 0;">
+                <a href="${dashboardUrl}" style="background: #667eea; color: white; padding: 14px 30px; text-decoration: none; border-radius: 5px; display: inline-block; font-weight: bold;">View Your Subscription</a>
+              </div>
+            </div>
+          </body>
+        </html>
+      `,
+      text: `Welcome to ${plan.name}!\n\nHello ${user.name},\n\nYour subscription has been upgraded. Visit ${dashboardUrl} to view your subscription details.`,
+    };
+
+    try {
+      if (this.isEmailEnabled()) {
+        await this.transporter!.sendMail(mailOptions);
+        logger.info(`Upgrade email sent to ${user.email}`);
+      } else {
+        this.logEmailToConsole(mailOptions);
+      }
+    } catch (error) {
+      logger.error(`Error sending upgrade email to ${user.email}:`, error);
+    }
+  }
+
+  async sendSubscriptionDowngradeEmail(user: IUserDocument, targetTier: string, effectiveDate: Date): Promise<void> {
+    const mailOptions = {
+      from: `"Shortlinks" <${config.EMAIL_FROM}>`,
+      to: user.email,
+      subject: 'Your Plan Change is Scheduled',
+      html: `
+        <!DOCTYPE html>
+        <html>
+          <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
+            <h2>Hello ${user.name},</h2>
+            <p>Your plan change to <strong>${targetTier}</strong> has been scheduled for ${effectiveDate.toDateString()}.</p>
+            <p>You will continue to have access to your current features until then.</p>
+          </body>
+        </html>
+      `,
+      text: `Your plan change to ${targetTier} has been scheduled for ${effectiveDate.toDateString()}.`,
+    };
+
+    try {
+      if (this.isEmailEnabled()) {
+        await this.transporter!.sendMail(mailOptions);
+      } else {
+        this.logEmailToConsole(mailOptions);
+      }
+    } catch (error) {
+      logger.error(`Error sending downgrade email to ${user.email}:`, error);
+    }
+  }
+
+  async sendSubscriptionCancelledEmail(user: IUserDocument, accessUntil: Date): Promise<void> {
+    const mailOptions = {
+      from: `"Shortlinks" <${config.EMAIL_FROM}>`,
+      to: user.email,
+      subject: 'Your Subscription Has Been Cancelled',
+      html: `
+        <!DOCTYPE html>
+        <html>
+          <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
+            <h2>Hello ${user.name},</h2>
+            <p>Your subscription has been cancelled. You will have access to your current features until ${accessUntil.toDateString()}.</p>
+            <p>We're sorry to see you go. If you change your mind, you can reactivate your subscription at any time.</p>
+          </body>
+        </html>
+      `,
+      text: `Your subscription has been cancelled. Access until ${accessUntil.toDateString()}.`,
+    };
+
+    try {
+      if (this.isEmailEnabled()) {
+        await this.transporter!.sendMail(mailOptions);
+      } else {
+        this.logEmailToConsole(mailOptions);
+      }
+    } catch (error) {
+      logger.error(`Error sending cancellation email to ${user.email}:`, error);
+    }
+  }
+
+  async sendTrialStartedEmail(user: IUserDocument, plan: { name: string }, trialEndDate: Date): Promise<void> {
+    const mailOptions = {
+      from: `"Shortlinks" <${config.EMAIL_FROM}>`,
+      to: user.email,
+      subject: `Your ${plan.name} Trial Has Started!`,
+      html: `
+        <!DOCTYPE html>
+        <html>
+          <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
+            <h2>Hello ${user.name},</h2>
+            <p>Your 14-day trial of <strong>${plan.name}</strong> has started! Enjoy all premium features until ${trialEndDate.toDateString()}.</p>
+          </body>
+        </html>
+      `,
+      text: `Your 14-day trial of ${plan.name} has started! Enjoy until ${trialEndDate.toDateString()}.`,
+    };
+
+    try {
+      if (this.isEmailEnabled()) {
+        await this.transporter!.sendMail(mailOptions);
+      } else {
+        this.logEmailToConsole(mailOptions);
+      }
+    } catch (error) {
+      logger.error(`Error sending trial started email to ${user.email}:`, error);
+    }
+  }
+
+  async sendTrialEndingEmail(user: IUserDocument): Promise<void> {
+    const mailOptions = {
+      from: `"Shortlinks" <${config.EMAIL_FROM}>`,
+      to: user.email,
+      subject: 'Your Trial is Ending Soon',
+      html: `
+        <!DOCTYPE html>
+        <html>
+          <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
+            <h2>Hello ${user.name},</h2>
+            <p>Your trial is ending in 3 days. Upgrade now to keep access to all premium features!</p>
+          </body>
+        </html>
+      `,
+      text: 'Your trial is ending in 3 days. Upgrade now to keep access to all premium features!',
+    };
+
+    try {
+      if (this.isEmailEnabled()) {
+        await this.transporter!.sendMail(mailOptions);
+      } else {
+        this.logEmailToConsole(mailOptions);
+      }
+    } catch (error) {
+      logger.error(`Error sending trial ending email to ${user.email}:`, error);
+    }
+  }
+
+  async sendPaymentFailedEmail(user: IUserDocument, reason: string, retryDate: Date): Promise<void> {
+    const mailOptions = {
+      from: `"Shortlinks" <${config.EMAIL_FROM}>`,
+      to: user.email,
+      subject: 'Payment Failed - Action Required',
+      html: `
+        <!DOCTYPE html>
+        <html>
+          <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
+            <h2>Hello ${user.name},</h2>
+            <p>Your payment could not be processed: ${reason}</p>
+            <p>Please update your payment method. We will retry on ${retryDate.toDateString()}.</p>
+          </body>
+        </html>
+      `,
+      text: `Payment failed: ${reason}. Please update your payment method. Retry on ${retryDate.toDateString()}.`,
+    };
+
+    try {
+      if (this.isEmailEnabled()) {
+        await this.transporter!.sendMail(mailOptions);
+      } else {
+        this.logEmailToConsole(mailOptions);
+      }
+    } catch (error) {
+      logger.error(`Error sending payment failed email to ${user.email}:`, error);
+    }
+  }
+
+  async sendQuotaWarningEmail(
+    user: IUserDocument,
+    warningLevel: 'warning' | 'critical' | 'exceeded',
+    usage: { links: { used: number; limit: number }; clicks: { used: number; limit: number } }
+  ): Promise<void> {
+    const levelText = warningLevel === 'exceeded' ? 'exceeded' : warningLevel === 'critical' ? 'critical' : 'approaching';
+
+    const mailOptions = {
+      from: `"Shortlinks" <${config.EMAIL_FROM}>`,
+      to: user.email,
+      subject: `Quota ${levelText.charAt(0).toUpperCase() + levelText.slice(1)} - Upgrade Your Plan`,
+      html: `
+        <!DOCTYPE html>
+        <html>
+          <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
+            <h2>Hello ${user.name},</h2>
+            <p>Your usage is ${levelText} your plan limits:</p>
+            <ul>
+              <li>Links: ${usage.links.used} / ${usage.links.limit}</li>
+              <li>Clicks: ${usage.clicks.used} / ${usage.clicks.limit}</li>
+            </ul>
+            <p>Consider upgrading to continue using all features.</p>
+          </body>
+        </html>
+      `,
+      text: `Your usage is ${levelText} your plan limits. Links: ${usage.links.used}/${usage.links.limit}, Clicks: ${usage.clicks.used}/${usage.clicks.limit}.`,
+    };
+
+    try {
+      if (this.isEmailEnabled()) {
+        await this.transporter!.sendMail(mailOptions);
+      } else {
+        this.logEmailToConsole(mailOptions);
+      }
+    } catch (error) {
+      logger.error(`Error sending quota warning email to ${user.email}:`, error);
+    }
+  }
+
+  async sendRenewalReminderEmail(user: IUserDocument): Promise<void> {
+    const mailOptions = {
+      from: `"Shortlinks" <${config.EMAIL_FROM}>`,
+      to: user.email,
+      subject: 'Your Subscription is Expiring Soon',
+      html: `
+        <!DOCTYPE html>
+        <html>
+          <body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333; max-width: 600px; margin: 0 auto; padding: 20px;">
+            <h2>Hello ${user.name},</h2>
+            <p>Your subscription expires in 7 days. Renew now to keep access to all your premium features.</p>
+          </body>
+        </html>
+      `,
+      text: 'Your subscription expires in 7 days. Renew now to keep access to all your premium features.',
+    };
+
+    try {
+      if (this.isEmailEnabled()) {
+        await this.transporter!.sendMail(mailOptions);
+      } else {
+        this.logEmailToConsole(mailOptions);
+      }
+    } catch (error) {
+      logger.error(`Error sending renewal reminder email to ${user.email}:`, error);
+    }
+  }
 }
 
 export const emailService = new EmailService();

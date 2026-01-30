@@ -90,14 +90,14 @@ function OAuthCallbackContent() {
           }, 2000);
         }
       } catch (err: unknown) {
-        console.error('OAuth callback error:', err);
+        const errObj = err as { message?: string; code?: string; status?: number };
+        console.error('OAuth callback error:', errObj.message || 'Unknown error', errObj.code || '', errObj.status || '');
 
         // Clear any stored token on error
         localStorage.removeItem(STORAGE_KEYS.AUTH_TOKEN);
         setToken(null);
 
-        const error = err as { message?: string };
-        setErrorMessage(error.message || 'An unexpected error occurred.');
+        setErrorMessage(errObj.message || 'An unexpected error occurred.');
         setStatus('error');
 
         setTimeout(() => {

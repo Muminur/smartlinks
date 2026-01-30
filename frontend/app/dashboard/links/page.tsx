@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import dynamic from 'next/dynamic';
 import {
   Plus,
   Upload,
@@ -15,11 +16,6 @@ import { LinksTable } from '@/components/links/LinksTable';
 import { FilterToolbar } from '@/components/links/FilterToolbar';
 import { BulkActionsBar } from '@/components/links/BulkActionsBar';
 import { Pagination } from '@/components/links/Pagination';
-import { CreateLinkModal } from '@/components/links/CreateLinkModal';
-import { EditLinkModal } from '@/components/links/EditLinkModal';
-import { QRCodeGenerator } from '@/components/links/QRCodeGenerator';
-import { ShareLinkDialog } from '@/components/links/ShareLinkDialog';
-import { ImportExportDialog } from '@/components/links/ImportExportDialog';
 import {
   useLinks,
   useTags,
@@ -32,6 +28,27 @@ import type { Link, LinkFilters } from '@/types';
 import { useLinkStore } from '@/stores/link-store';
 import { toast } from 'sonner';
 import { announceToScreenReader } from '@/lib/accessibility';
+
+// Dynamically import modal/dialog components to reduce initial bundle
+const CreateLinkModal = dynamic(() => import('@/components/links/CreateLinkModal').then((mod) => ({ default: mod.CreateLinkModal })), {
+  ssr: false,
+});
+
+const EditLinkModal = dynamic(() => import('@/components/links/EditLinkModal').then((mod) => ({ default: mod.EditLinkModal })), {
+  ssr: false,
+});
+
+const QRCodeGenerator = dynamic(() => import('@/components/links/QRCodeGenerator').then((mod) => ({ default: mod.QRCodeGenerator })), {
+  ssr: false,
+});
+
+const ShareLinkDialog = dynamic(() => import('@/components/links/ShareLinkDialog').then((mod) => ({ default: mod.ShareLinkDialog })), {
+  ssr: false,
+});
+
+const ImportExportDialog = dynamic(() => import('@/components/links/ImportExportDialog').then((mod) => ({ default: mod.ImportExportDialog })), {
+  ssr: false,
+});
 
 // Use the backend URL for short links (where redirects are handled)
 // Falls back to environment variable or default backend URL

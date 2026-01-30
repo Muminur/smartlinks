@@ -5,6 +5,7 @@ import { connectDB } from './config/database';
 import { connectRedis } from './config/redis';
 import { logger } from './utils/logger';
 import { websocketService } from './services/websocket.service';
+import { CacheService } from './services/cache.service';
 
 // Handle uncaught exceptions
 process.on('uncaughtException', (error: Error) => {
@@ -24,10 +25,19 @@ const startServer = async (): Promise<void> => {
     await connectDB();
 
     // Connect to Redis (non-blocking - app continues even if Redis fails)
-    connectRedis().catch((error) => {
+    await connectRedis().catch((error) => {
       logger.warn('Redis connection failed, but app will continue without caching:', error.message);
       logger.warn('To enable caching, ensure Redis server is accessible');
     });
+
+    // Initialize cache pub/sub for multi-node cache invalidation
+    await CacheService.initPubSub();
+    logger.info('Cache pub/sub initialized');
+
+    // Warm cache on startup (only if Redis is available)
+    const { warmCacheOnStartup, scheduleCacheWarming } = await import('./jobs/cacheWarming.job');
+    await warmCacheOnStartup();
+    scheduleCacheWarming();
 
     // Start analytics cron jobs in production
     if (config.NODE_ENV === 'production') {
@@ -65,6 +75,9 @@ const startServer = async (): Promise<void> => {
         try {
           const { disconnectDB } = await import('./config/database');
           const { disconnectRedis } = await import('./config/redis');
+
+          // Disconnect cache pub/sub first
+          await CacheService.disconnectPubSub();
 
           await disconnectDB();
           await disconnectRedis();

@@ -11,6 +11,8 @@ import {
   getLinkAnalyticsController,
   getQrCodeController,
   getUrlPreviewController,
+  checkSlugAvailabilityController,
+  getTagsController,
 } from '../controllers/link.controller';
 import { authenticateToken } from '../middleware/auth.middleware';
 import { validateRequest, validateQuery, validateParams } from '../middleware/validateRequest';
@@ -48,6 +50,18 @@ router.post(
  */
 
 /**
+ * @route   GET /api/links/check-slug/:slug
+ * @desc    Check if a custom slug is available
+ * @access  Private
+ * @params  slug - The slug to check
+ */
+router.get(
+  '/check-slug/:slug',
+  authenticateToken,
+  checkSlugAvailabilityController
+);
+
+/**
  * @route   POST /api/links/shorten
  * @desc    Shorten a URL (create a shortened link)
  * @access  Private
@@ -74,6 +88,17 @@ router.get(
   authenticateToken,
   validateQuery(getLinksSchema),
   getLinksController
+);
+
+/**
+ * @route   GET /api/links/tags
+ * @desc    Get all unique tags for authenticated user's links
+ * @access  Private
+ */
+router.get(
+  '/tags',
+  authenticateToken,
+  getTagsController
 );
 
 /**

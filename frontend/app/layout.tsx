@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { Providers } from "@/providers";
 import RateLimitNotification from "@/components/ui/RateLimitNotification";
+import { WebVitalsReporter } from "@/components/analytics/WebVitalsReporter";
+import { GoogleAnalytics } from "@/components/analytics/GoogleAnalytics";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -75,7 +77,17 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
-        <meta name="theme-color" content="#6366f1" />
+        {/* Viewport - Critical for mobile performance */}
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+
+        {/* Resource Hints for Performance */}
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+        <link rel="dns-prefetch" href="https://www.googletagmanager.com" />
+        <link rel="dns-prefetch" href="https://www.google-analytics.com" />
+
+        {/* PWA & Mobile Configuration */}
+        <meta name="theme-color" content="#f97316" />
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-status-bar-style" content="default" />
         <link rel="apple-touch-icon" href="/icons/icon-192x192.png" />
@@ -119,6 +131,8 @@ export default function RootLayout({
           Skip to main content
         </a>
         <Providers>
+          <WebVitalsReporter />
+          <GoogleAnalytics gaId={process.env.NEXT_PUBLIC_GA_ID} />
           {children}
           <RateLimitNotification />
         </Providers>

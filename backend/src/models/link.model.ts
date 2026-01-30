@@ -1,6 +1,24 @@
 import mongoose, { Schema, Document, Model, Types } from 'mongoose';
 import bcrypt from 'bcryptjs';
 
+/**
+ * Link moderation flags for admin content moderation
+ */
+export type LinkFlagReason = 'spam' | 'malware' | 'phishing' | 'adult' | 'illegal' | 'other';
+
+/**
+ * Link moderation interface
+ */
+export interface ILinkModeration {
+  isFlagged: boolean;
+  flagReason?: LinkFlagReason;
+  flagNote?: string;
+  flaggedAt?: Date;
+  flaggedBy?: Types.ObjectId;
+  reviewedAt?: Date;
+  reviewedBy?: Types.ObjectId;
+}
+
 // Link interface - represents a shortened link document in MongoDB
 export interface ILink {
   slug: string;
@@ -29,6 +47,8 @@ export interface ILink {
     medium?: string;
     campaign?: string;
   };
+  // Admin moderation fields
+  moderation?: ILinkModeration;
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -178,6 +198,46 @@ const LinkSchema = new Schema<ILinkDocument, ILinkModel>(
       campaign: {
         type: String,
         trim: true,
+      },
+    },
+    // Admin moderation fields
+    moderation: {
+      isFlagged: {
+        type: Boolean,
+        default: false,
+        index: true,
+      },
+      flagReason: {
+        type: String,
+        enum: {
+          values: ['spam', 'malware', 'phishing', 'adult', 'illegal', 'other'],
+          message: 'Invalid flag reason',
+        },
+        default: null,
+      },
+      flagNote: {
+        type: String,
+        trim: true,
+        maxlength: [500, 'Flag note cannot exceed 500 characters'],
+        default: null,
+      },
+      flaggedAt: {
+        type: Date,
+        default: null,
+      },
+      flaggedBy: {
+        type: Schema.Types.ObjectId,
+        ref: 'User',
+        default: null,
+      },
+      reviewedAt: {
+        type: Date,
+        default: null,
+      },
+      reviewedBy: {
+        type: Schema.Types.ObjectId,
+        ref: 'User',
+        default: null,
       },
     },
   },

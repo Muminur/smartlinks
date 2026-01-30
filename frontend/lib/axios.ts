@@ -87,14 +87,14 @@ api.interceptors.response.use(
 
     // Log error in development with more detail
     if (process.env.NODE_ENV === 'development') {
-      console.error('[API Error]', {
-        url: originalRequest?.url,
-        method: originalRequest?.method,
-        status: error.response?.status || 'No response',
-        data: error.response?.data || 'No data',
-        message: error.message || 'Unknown error',
-        code: error.code,
-      });
+      console.error(
+        '[API Error]',
+        error.code || 'UNKNOWN',
+        originalRequest?.method?.toUpperCase() || '?',
+        originalRequest?.url || 'unknown-url',
+        '-',
+        error.message || 'No message'
+      );
     }
 
     // Handle 401 Unauthorized

@@ -123,8 +123,16 @@ export function useCreateLink() {
       toast.success('Link created successfully!');
     },
     onError: (error: unknown) => {
-      const err = error as { response?: { data?: { error?: { message?: string } } } };
-      toast.error(err?.response?.data?.error?.message || 'Failed to create link');
+      const err = error as {
+        response?: { data?: { error?: { message?: string }; message?: string } };
+        message?: string;
+      };
+      const message = err?.response?.data?.error?.message
+        || err?.response?.data?.message
+        || err?.message
+        || 'Failed to create link';
+      console.error('Create link error:', message);
+      toast.error(message);
     },
   });
 }
@@ -237,6 +245,9 @@ export function useToggleLinkStatus() {
 export function useCheckSlugAvailability() {
   return useMutation({
     mutationFn: (slug: string) => linksApi.checkSlugAvailability(slug),
+    onError: () => {
+      // Silently handle slug check errors - non-critical feature
+    },
   });
 }
 

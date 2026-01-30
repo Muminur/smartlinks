@@ -8,10 +8,18 @@ import { config } from './config/env';
 import { morganStream } from './utils/logger';
 import { errorHandler, notFound } from './middleware/errorMiddleware';
 import { apiLimiter } from './middleware/rateLimiter';
+import { metricsMiddleware } from './middleware/metrics.middleware';
+import { cdnMiddleware } from './middleware/cdn.middleware';
 import routes from './routes';
 import redirectRoutes from './routes/redirect.routes';
 
 const app: Application = express();
+
+// Metrics middleware (must be early in the chain to track all requests)
+app.use(metricsMiddleware);
+
+// CDN middleware (set cache headers early)
+app.use(cdnMiddleware);
 
 // Security middleware
 app.use(helmet());
@@ -33,8 +41,25 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 // Cookie parser middleware
 app.use(cookieParser());
 
-// Compression middleware
-app.use(compression());
+// Compression middleware with optimizations
+app.use(compression({
+  threshold: 1024, // Only compress responses > 1KB
+  level: 6, // Balanced compression (1-9)
+  filter: (req, res) => {
+    // Don't compress if:
+    // 1. Client doesn't support compression
+    // 2. Response is already compressed
+    // 3. Binary content types
+    if (req.headers['x-no-compression']) {
+      return false;
+    }
+    const contentType = res.getHeader('Content-Type') as string;
+    if (contentType && /^(image|video|audio|application\/octet-stream)/i.test(contentType)) {
+      return false;
+    }
+    return compression.filter(req, res);
+  },
+}));
 
 // HTTP request logger
 if (config.NODE_ENV === 'development') {

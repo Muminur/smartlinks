@@ -170,6 +170,202 @@ export function LinksTable({
 
   const allSelected = links.length > 0 && selectedIds.length === links.length;
 
+  // Render a single link row
+  const renderLinkRow = (link: Link) => (
+    <TableRow
+      key={link._id}
+      className="group"
+      data-state={selectedIds.includes(link._id) ? 'selected' : undefined}
+    >
+      {/* Checkbox */}
+      <TableCell>
+        <Checkbox
+          checked={selectedIds.includes(link._id)}
+          onCheckedChange={(checked) =>
+            handleSelectOne(link._id, checked as boolean)
+          }
+          aria-label={`Select ${link.slug}`}
+        />
+      </TableCell>
+
+      {/* Short URL */}
+      <TableCell>
+        <div className="flex items-center gap-2">
+          <TooltipProvider>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <code className="rounded bg-muted px-2 py-1 text-sm font-mono">
+                  {truncate(link.slug, 20)}
+                </code>
+              </TooltipTrigger>
+              <TooltipContent>
+                <p>{`${baseUrl}/${link.slug}`}</p>
+              </TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => handleCopyUrl(link)}
+            className="h-8 w-8 p-0 opacity-0 group-hover:opacity-100 transition-opacity"
+          >
+            {copiedId === link._id ? (
+              <Check className="h-4 w-4 text-green-500" />
+            ) : (
+              <Copy className="h-4 w-4" />
+            )}
+          </Button>
+          {link.isPasswordProtected && (
+            <Lock className="h-3 w-3 text-muted-foreground" />
+          )}
+        </div>
+      </TableCell>
+
+      {/* Original URL */}
+      <TableCell>
+        <TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <div className="flex items-center gap-2">
+                <a
+                  href={link.originalUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-sm hover:underline max-w-md truncate"
+                >
+                  {link.title || truncate(link.originalUrl, 50)}
+                </a>
+                <ExternalLink className="h-3 w-3 text-muted-foreground shrink-0" />
+              </div>
+            </TooltipTrigger>
+            <TooltipContent className="max-w-md">
+              <p className="break-all">{link.originalUrl}</p>
+            </TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
+        {link.tags && link.tags.length > 0 && (
+          <div className="flex flex-wrap gap-1 mt-1">
+            {link.tags.slice(0, 2).map((tag) => (
+              <Badge key={tag} variant="secondary" className="text-xs">
+                {tag}
+              </Badge>
+            ))}
+            {link.tags.length > 2 && (
+              <Badge variant="secondary" className="text-xs">
+                +{link.tags.length - 2}
+              </Badge>
+            )}
+          </div>
+        )}
+      </TableCell>
+
+      {/* Clicks */}
+      <TableCell>
+        <div className="flex flex-col gap-1">
+          <div className="flex items-center gap-2">
+            <Eye className="h-4 w-4 text-muted-foreground" />
+            <span className="font-medium">{formatNumber(link.clicks)}</span>
+          </div>
+          <div className="flex items-center gap-2 text-sm text-muted-foreground">
+            <TrendingUp className="h-3 w-3" />
+            <span>{formatNumber(link.uniqueClicks || 0)} unique</span>
+          </div>
+        </div>
+      </TableCell>
+
+      {/* Created Date */}
+      <TableCell>
+        <TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span className="text-sm text-muted-foreground">
+                {formatRelativeTime(link.createdAt)}
+              </span>
+            </TooltipTrigger>
+            <TooltipContent>
+              <p>{new Date(link.createdAt).toLocaleString()}</p>
+            </TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
+      </TableCell>
+
+      {/* Status */}
+      <TableCell>
+        <div className="flex flex-col gap-1">
+          <Badge variant={link.isActive ? 'default' : 'secondary'}>
+            {link.isActive ? (
+              <>
+                <Eye className="mr-1 h-3 w-3" />
+                Active
+              </>
+            ) : (
+              <>
+                <EyeOff className="mr-1 h-3 w-3" />
+                Inactive
+              </>
+            )}
+          </Badge>
+          {link.expiresAt && new Date(link.expiresAt) < new Date() && (
+            <Badge variant="destructive" className="text-xs">
+              Expired
+            </Badge>
+          )}
+          {link.maxClicks && link.clicks >= link.maxClicks && (
+            <Badge variant="destructive" className="text-xs">
+              Max clicks
+            </Badge>
+          )}
+        </div>
+      </TableCell>
+
+      {/* Actions */}
+      <TableCell>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-8 w-8 p-0"
+              aria-label="Open menu"
+            >
+              <MoreVertical className="h-4 w-4" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onClick={() => handleCopyUrl(link)}>
+              <Copy className="mr-2 h-4 w-4" />
+              Copy URL
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => onViewAnalytics(link)}>
+              <BarChart3 className="mr-2 h-4 w-4" />
+              Analytics
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => onShowQR(link)}>
+              <QrCode className="mr-2 h-4 w-4" />
+              QR Code
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => onShare(link)}>
+              <Share2 className="mr-2 h-4 w-4" />
+              Share
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => onEdit(link)}>
+              <Edit className="mr-2 h-4 w-4" />
+              Edit
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={() => onDelete(link)}
+              className="text-destructive"
+            >
+              <Trash2 className="mr-2 h-4 w-4" />
+              Delete
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </TableCell>
+    </TableRow>
+  );
+
   return (
     <div className="rounded-lg border">
       <Table>
@@ -223,200 +419,7 @@ export function LinksTable({
           </TableRow>
         </TableHeader>
         <TableBody>
-          {links.map((link) => (
-            <TableRow
-              key={link._id}
-              className="group"
-              data-state={selectedIds.includes(link._id) ? 'selected' : undefined}
-            >
-              {/* Checkbox */}
-              <TableCell>
-                <Checkbox
-                  checked={selectedIds.includes(link._id)}
-                  onCheckedChange={(checked) =>
-                    handleSelectOne(link._id, checked as boolean)
-                  }
-                  aria-label={`Select ${link.slug}`}
-                />
-              </TableCell>
-
-              {/* Short URL */}
-              <TableCell>
-                <div className="flex items-center gap-2">
-                  <TooltipProvider>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <code className="rounded bg-muted px-2 py-1 text-sm font-mono">
-                          {truncate(link.slug, 20)}
-                        </code>
-                      </TooltipTrigger>
-                      <TooltipContent>
-                        <p>{`${baseUrl}/${link.slug}`}</p>
-                      </TooltipContent>
-                    </Tooltip>
-                  </TooltipProvider>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => handleCopyUrl(link)}
-                    className="h-8 w-8 p-0 opacity-0 group-hover:opacity-100 transition-opacity"
-                  >
-                    {copiedId === link._id ? (
-                      <Check className="h-4 w-4 text-green-500" />
-                    ) : (
-                      <Copy className="h-4 w-4" />
-                    )}
-                  </Button>
-                  {link.isPasswordProtected && (
-                    <Lock className="h-3 w-3 text-muted-foreground" />
-                  )}
-                </div>
-              </TableCell>
-
-              {/* Original URL */}
-              <TableCell>
-                <TooltipProvider>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <div className="flex items-center gap-2">
-                        <a
-                          href={link.originalUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-sm hover:underline max-w-md truncate"
-                        >
-                          {link.title || truncate(link.originalUrl, 50)}
-                        </a>
-                        <ExternalLink className="h-3 w-3 text-muted-foreground shrink-0" />
-                      </div>
-                    </TooltipTrigger>
-                    <TooltipContent className="max-w-md">
-                      <p className="break-all">{link.originalUrl}</p>
-                    </TooltipContent>
-                  </Tooltip>
-                </TooltipProvider>
-                {link.tags && link.tags.length > 0 && (
-                  <div className="flex flex-wrap gap-1 mt-1">
-                    {link.tags.slice(0, 2).map((tag) => (
-                      <Badge key={tag} variant="secondary" className="text-xs">
-                        {tag}
-                      </Badge>
-                    ))}
-                    {link.tags.length > 2 && (
-                      <Badge variant="secondary" className="text-xs">
-                        +{link.tags.length - 2}
-                      </Badge>
-                    )}
-                  </div>
-                )}
-              </TableCell>
-
-              {/* Clicks */}
-              <TableCell>
-                <div className="flex flex-col gap-1">
-                  <div className="flex items-center gap-2">
-                    <Eye className="h-4 w-4 text-muted-foreground" />
-                    <span className="font-medium">{formatNumber(link.clicks)}</span>
-                  </div>
-                  <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                    <TrendingUp className="h-3 w-3" />
-                    <span>{formatNumber(link.uniqueClicks)} unique</span>
-                  </div>
-                </div>
-              </TableCell>
-
-              {/* Created Date */}
-              <TableCell>
-                <TooltipProvider>
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <span className="text-sm text-muted-foreground">
-                        {formatRelativeTime(link.createdAt)}
-                      </span>
-                    </TooltipTrigger>
-                    <TooltipContent>
-                      <p>{new Date(link.createdAt).toLocaleString()}</p>
-                    </TooltipContent>
-                  </Tooltip>
-                </TooltipProvider>
-              </TableCell>
-
-              {/* Status */}
-              <TableCell>
-                <div className="flex flex-col gap-1">
-                  <Badge variant={link.isActive ? 'default' : 'secondary'}>
-                    {link.isActive ? (
-                      <>
-                        <Eye className="mr-1 h-3 w-3" />
-                        Active
-                      </>
-                    ) : (
-                      <>
-                        <EyeOff className="mr-1 h-3 w-3" />
-                        Inactive
-                      </>
-                    )}
-                  </Badge>
-                  {link.expiresAt && new Date(link.expiresAt) < new Date() && (
-                    <Badge variant="destructive" className="text-xs">
-                      Expired
-                    </Badge>
-                  )}
-                  {link.maxClicks && link.clicks >= link.maxClicks && (
-                    <Badge variant="destructive" className="text-xs">
-                      Max clicks
-                    </Badge>
-                  )}
-                </div>
-              </TableCell>
-
-              {/* Actions */}
-              <TableCell>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="h-8 w-8 p-0"
-                      aria-label="Open menu"
-                    >
-                      <MoreVertical className="h-4 w-4" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem onClick={() => handleCopyUrl(link)}>
-                      <Copy className="mr-2 h-4 w-4" />
-                      Copy URL
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => onViewAnalytics(link)}>
-                      <BarChart3 className="mr-2 h-4 w-4" />
-                      Analytics
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => onShowQR(link)}>
-                      <QrCode className="mr-2 h-4 w-4" />
-                      QR Code
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onClick={() => onShare(link)}>
-                      <Share2 className="mr-2 h-4 w-4" />
-                      Share
-                    </DropdownMenuItem>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem onClick={() => onEdit(link)}>
-                      <Edit className="mr-2 h-4 w-4" />
-                      Edit
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onClick={() => onDelete(link)}
-                      className="text-destructive"
-                    >
-                      <Trash2 className="mr-2 h-4 w-4" />
-                      Delete
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </TableCell>
-            </TableRow>
-          ))}
+          {links.map((link) => renderLinkRow(link))}
         </TableBody>
       </Table>
     </div>

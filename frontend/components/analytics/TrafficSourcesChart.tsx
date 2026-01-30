@@ -1,14 +1,22 @@
 'use client';
 
 import { useState } from 'react';
+import dynamic from 'next/dynamic';
 import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Share2 } from 'lucide-react';
-import { PieChart, Pie, Cell, ResponsiveContainer, Legend, Tooltip } from 'recharts';
 import { API_ENDPOINTS, CHART_COLORS_ARRAY } from '@/lib/constants';
 import api from '@/lib/axios';
 import type { DateRange, ReferrerData } from '@/types/analytics';
+
+// Dynamically import Recharts components
+const PieChart = dynamic(() => import('recharts').then((mod) => mod.PieChart), { ssr: false });
+const Pie = dynamic(() => import('recharts').then((mod) => mod.Pie), { ssr: false });
+const Cell = dynamic(() => import('recharts').then((mod) => mod.Cell), { ssr: false });
+const ResponsiveContainer = dynamic(() => import('recharts').then((mod) => mod.ResponsiveContainer), { ssr: false });
+const Legend = dynamic(() => import('recharts').then((mod) => mod.Legend), { ssr: false });
+const Tooltip = dynamic(() => import('recharts').then((mod) => mod.Tooltip), { ssr: false });
 
 interface TrafficSourcesChartProps {
   linkId: string;
@@ -180,7 +188,7 @@ export default function TrafficSourcesChart({ linkId, dateRange }: TrafficSource
                     border: '1px solid hsl(var(--border))',
                     borderRadius: '8px',
                   }}
-                  formatter={(value: number) => [value.toLocaleString(), 'Clicks']}
+                  formatter={(value) => [Number(value).toLocaleString(), 'Clicks']}
                 />
                 <Legend />
               </PieChart>

@@ -68,7 +68,8 @@ services:
       target: runner
       args:
         NODE_ENV: production
-    container_name: tinyurl-backend-prod
+    # Remove container_name to allow scaling
+    # container_name: tinyurl-backend-prod
     restart: always
     environment:
       NODE_ENV: production
@@ -111,6 +112,22 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+    # Horizontal scaling configuration
+    deploy:
+      mode: replicated
+      replicas: 2  # Scale to 2 instances (adjust based on load)
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 512M
+        reservations:
+          cpus: '0.25'
+          memory: 256M
+      restart_policy:
+        condition: on-failure
+        delay: 5s
+        max_attempts: 3
+        window: 120s
 
   # Frontend Next.js Service
   frontend:

@@ -44,3 +44,6 @@ temp/
 
 # Redis dump
 dump.rdb
+
+# Backups
+backups/

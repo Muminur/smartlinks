@@ -1,25 +1,27 @@
 'use client';
 
 import { useState } from 'react';
+import dynamic from 'next/dynamic';
 import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/Button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Download, TrendingUp } from 'lucide-react';
-import {
-  LineChart,
-  Line,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  Legend,
-  ResponsiveContainer,
-} from 'recharts';
 import { API_ENDPOINTS, CHART_COLORS } from '@/lib/constants';
 import api from '@/lib/axios';
 import type { DateRange, TimeSeriesData, TimeGranularity } from '@/types/analytics';
 import { format } from 'date-fns';
+import { ChartSkeleton } from '@/components/ui/ChartSkeleton';
+
+// Dynamically import Recharts components
+const LineChart = dynamic(() => import('recharts').then((mod) => mod.LineChart), { ssr: false });
+const Line = dynamic(() => import('recharts').then((mod) => mod.Line), { ssr: false });
+const XAxis = dynamic(() => import('recharts').then((mod) => mod.XAxis), { ssr: false });
+const YAxis = dynamic(() => import('recharts').then((mod) => mod.YAxis), { ssr: false });
+const CartesianGrid = dynamic(() => import('recharts').then((mod) => mod.CartesianGrid), { ssr: false });
+const Tooltip = dynamic(() => import('recharts').then((mod) => mod.Tooltip), { ssr: false });
+const Legend = dynamic(() => import('recharts').then((mod) => mod.Legend), { ssr: false });
+const ResponsiveContainer = dynamic(() => import('recharts').then((mod) => mod.ResponsiveContainer), { ssr: false });
 
 interface ClicksChartProps {
   linkId: string;
@@ -135,9 +137,7 @@ export default function ClicksChart({ linkId, dateRange }: ClicksChartProps) {
       </CardHeader>
       <CardContent>
         {isLoading ? (
-          <div className="h-[400px] flex items-center justify-center">
-            <Skeleton className="h-full w-full" />
-          </div>
+          <ChartSkeleton height="h-[400px]" />
         ) : data?.data && data.data.length > 0 ? (
           <ResponsiveContainer width="100%" height={400}>
             <LineChart data={data.data} margin={{ top: 5, right: 30, left: 20, bottom: 5 }}>

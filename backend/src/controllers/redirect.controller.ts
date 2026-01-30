@@ -64,7 +64,14 @@ export const redirectController = async (req: Request, res: Response): Promise<v
     } else {
       // Step 2: Cache miss - query MongoDB
       const dbStartTime = Date.now();
-      const linkDoc = await Link.findOne({ slug }).lean();
+      const linkDoc = await Link.findOne({ slug })
+        .select('slug originalUrl isActive expiresAt password clicks maxClicks')
+        .lean();
+      const dbDuration = Date.now() - dbStartTime;
+
+      if (dbDuration > 100) {
+        logger.warn(`Slow query detected: Link.findOne in redirectController took ${dbDuration}ms`);
+      }
 
       if (!linkDoc) {
         // Link not found - return 404
@@ -82,7 +89,7 @@ export const redirectController = async (req: Request, res: Response): Promise<v
       }
 
       link = linkDoc as unknown as LinkData;
-      logger.debug(`DB query for slug: ${slug} (${Date.now() - dbStartTime}ms)`);
+      logger.debug(`DB query for slug: ${slug} (${dbDuration}ms)`);
 
       // Cache the link for future requests (1 hour TTL)
       await CacheService.setCachedLink(slug, link as unknown as Record<string, unknown>);
@@ -131,42 +138,27 @@ export const redirectController = async (req: Request, res: Response): Promise<v
       }
 
       // Verify password (need to fetch full document with password field)
-      if (!cacheHit) {
-        const linkWithPassword = await Link.findOne({ slug }).select('+password');
-        if (linkWithPassword) {
-          const isPasswordCorrect = await linkWithPassword.comparePassword(pwd as string);
-          if (!isPasswordCorrect) {
-            const latency = Date.now() - startTime;
-            logger.warn(`Incorrect password for link: ${slug} (${latency}ms)`);
+      const pwdStartTime = Date.now();
+      const linkWithPassword = await Link.findOne({ slug }).select('+password');
+      const pwdDuration = Date.now() - pwdStartTime;
+      if (pwdDuration > 100) {
+        logger.warn(`Slow query detected: Link.findOne (password) in redirectController took ${pwdDuration}ms`);
+      }
 
-            res.status(401).json({
-              success: false,
-              error: {
-                code: 'INCORRECT_PASSWORD',
-                message: 'Incorrect password. Please try again.',
-              },
-            });
-            return;
-          }
-        }
-      } else {
-        // For cached links, we need to verify password against DB
-        const linkWithPassword = await Link.findOne({ slug }).select('+password');
-        if (linkWithPassword) {
-          const isPasswordCorrect = await linkWithPassword.comparePassword(pwd as string);
-          if (!isPasswordCorrect) {
-            const latency = Date.now() - startTime;
-            logger.warn(`Incorrect password for link: ${slug} (${latency}ms)`);
+      if (linkWithPassword) {
+        const isPasswordCorrect = await linkWithPassword.comparePassword(pwd as string);
+        if (!isPasswordCorrect) {
+          const latency = Date.now() - startTime;
+          logger.warn(`Incorrect password for link: ${slug} (${latency}ms)`);
 
-            res.status(401).json({
-              success: false,
-              error: {
-                code: 'INCORRECT_PASSWORD',
-                message: 'Incorrect password. Please try again.',
-              },
-            });
-            return;
-          }
+          res.status(401).json({
+            success: false,
+            error: {
+              code: 'INCORRECT_PASSWORD',
+              message: 'Incorrect password. Please try again.',
+            },
+          });
+          return;
         }
       }
     }
@@ -241,7 +233,14 @@ export const linkPreviewController = async (req: Request, res: Response): Promis
 
     if (!link) {
       // Query database
-      const linkDoc = await Link.findOne({ slug }).select('-password').lean();
+      const dbStartTime = Date.now();
+      const linkDoc = await Link.findOne({ slug })
+        .select('slug shortUrl originalUrl title description metadata qrCode clicks createdAt expiresAt isActive hasPassword')
+        .lean();
+      const dbDuration = Date.now() - dbStartTime;
+      if (dbDuration > 100) {
+        logger.warn(`Slow query detected: Link.findOne in linkPreviewController took ${dbDuration}ms`);
+      }
 
       if (!linkDoc) {
         res.status(404).json({
@@ -372,7 +371,15 @@ export const serveBotPage = async (req: Request, res: Response): Promise<void> =
     let link: LinkData | null = await CacheService.getCachedLink(slug) as LinkData | null;
 
     if (!link) {
-      const linkDoc = await Link.findOne({ slug }).lean();
+      const dbStartTime = Date.now();
+      const linkDoc = await Link.findOne({ slug })
+        .select('title originalUrl shortUrl metadata')
+        .lean();
+      const dbDuration = Date.now() - dbStartTime;
+      if (dbDuration > 100) {
+        logger.warn(`Slow query detected: Link.findOne in serveBotPage took ${dbDuration}ms`);
+      }
+
       if (!linkDoc) {
         res.status(404).send('Link not found');
         return;

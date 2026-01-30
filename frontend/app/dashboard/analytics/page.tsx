@@ -1,28 +1,72 @@
 'use client';
 
 import { useState } from 'react';
+import dynamic from 'next/dynamic';
 import { useQuery } from '@tanstack/react-query';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/Button';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { BarChart3, Download, Calendar, TrendingUp, Globe2, Monitor } from 'lucide-react';
-import OverviewCards from '@/components/analytics/OverviewCards';
-import ClicksChart from '@/components/analytics/ClicksChart';
-import DeviceStatsCharts from '@/components/analytics/DeviceStatsCharts';
-import ReferrerTable from '@/components/analytics/ReferrerTable';
-import HourlyHeatmap from '@/components/analytics/HourlyHeatmap';
-import ComparisonView from '@/components/analytics/ComparisonView';
-import DateRangePicker from '@/components/analytics/DateRangePicker';
-import ExportDialog from '@/components/analytics/ExportDialog';
-import TopLinksWidget from '@/components/analytics/TopLinksWidget';
-import RealtimePanel from '@/components/analytics/RealtimePanel';
-import PerformanceMetrics from '@/components/analytics/PerformanceMetrics';
-import TrafficSourcesChart from '@/components/analytics/TrafficSourcesChart';
+import { ChartSkeleton } from '@/components/ui/ChartSkeleton';
 import type { DateRange } from '@/types/analytics';
 import type { Link } from '@/types';
 import { subDays } from 'date-fns';
 import { getLinks } from '@/lib/api/links';
+
+// Dynamically import heavy chart components with loading states
+const OverviewCards = dynamic(() => import('@/components/analytics/OverviewCards'), {
+  loading: () => <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4"><ChartSkeleton height="h-32" /><ChartSkeleton height="h-32" /><ChartSkeleton height="h-32" /><ChartSkeleton height="h-32" /></div>,
+});
+
+const ClicksChart = dynamic(() => import('@/components/analytics/ClicksChart'), {
+  loading: () => <ChartSkeleton height="h-96" />,
+  ssr: false,
+});
+
+const DeviceStatsCharts = dynamic(() => import('@/components/analytics/DeviceStatsCharts'), {
+  loading: () => <ChartSkeleton height="h-96" />,
+  ssr: false,
+});
+
+const ReferrerTable = dynamic(() => import('@/components/analytics/ReferrerTable'), {
+  loading: () => <ChartSkeleton height="h-64" />,
+});
+
+const HourlyHeatmap = dynamic(() => import('@/components/analytics/HourlyHeatmap'), {
+  loading: () => <ChartSkeleton height="h-96" />,
+  ssr: false,
+});
+
+const ComparisonView = dynamic(() => import('@/components/analytics/ComparisonView'), {
+  loading: () => <ChartSkeleton height="h-96" />,
+  ssr: false,
+});
+
+const DateRangePicker = dynamic(() => import('@/components/analytics/DateRangePicker'));
+
+const ExportDialog = dynamic(() => import('@/components/analytics/ExportDialog'), {
+  ssr: false,
+});
+
+const TopLinksWidget = dynamic(() => import('@/components/analytics/TopLinksWidget'), {
+  loading: () => <ChartSkeleton height="h-96" />,
+});
+
+const RealtimePanel = dynamic(() => import('@/components/analytics/RealtimePanel'), {
+  loading: () => <ChartSkeleton height="h-96" />,
+  ssr: false,
+});
+
+const PerformanceMetrics = dynamic(() => import('@/components/analytics/PerformanceMetrics'), {
+  loading: () => <ChartSkeleton height="h-96" />,
+  ssr: false,
+});
+
+const TrafficSourcesChart = dynamic(() => import('@/components/analytics/TrafficSourcesChart'), {
+  loading: () => <ChartSkeleton height="h-96" />,
+  ssr: false,
+});
 
 export default function AnalyticsPage() {
   const [selectedLink, setSelectedLink] = useState<string>('all');

@@ -4,6 +4,7 @@ export interface User {
   email: string;
   name: string;
   avatar?: string;
+  role?: 'user' | 'admin' | 'superadmin';
   plan: {
     type: 'free' | 'pro' | 'business' | 'enterprise';
     startDate: string;

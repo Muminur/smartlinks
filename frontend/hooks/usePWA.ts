@@ -23,6 +23,7 @@ export function usePWA() {
   });
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
   const [registration, setRegistration] = useState<ServiceWorkerRegistration | null>(null);
+  const [newVersion, setNewVersion] = useState<string | null>(null);
 
   useEffect(() => {
     // Check if app is installed
@@ -82,6 +83,16 @@ export function usePWA() {
       navigator.serviceWorker.addEventListener('controllerchange', () => {
         window.location.reload();
       });
+
+      // Listen for service worker messages
+      const handleMessage = (event: MessageEvent) => {
+        if (event.data?.type === 'SW_UPDATE_AVAILABLE') {
+          setState(prev => ({ ...prev, isUpdateAvailable: true }));
+          setNewVersion(event.data.version);
+        }
+      };
+
+      navigator.serviceWorker.addEventListener('message', handleMessage);
     }
 
     return () => {
@@ -117,6 +128,11 @@ export function usePWA() {
     }
   }, [registration]);
 
+  const reloadForUpdate = useCallback(() => {
+    navigator.serviceWorker?.controller?.postMessage({ type: 'SKIP_WAITING' });
+    window.location.reload();
+  }, []);
+
   const requestNotificationPermission = useCallback(async () => {
     if (!('Notification' in window)) {
       return 'unsupported';
@@ -138,7 +154,9 @@ export function usePWA() {
     ...state,
     installApp,
     updateApp,
+    reloadForUpdate,
     requestNotificationPermission,
+    newVersion,
   };
 }
 

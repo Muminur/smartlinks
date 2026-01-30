@@ -32,9 +32,38 @@ export interface IUser {
   refreshToken?: string;
   twoFactorSecret?: string;
   lastLogin?: Date;
+  // Admin moderation fields
+  isBanned?: boolean;
+  banReason?: string;
+  bannedAt?: Date;
+  bannedBy?: mongoose.Types.ObjectId;
+  // Admin RBAC permissions
+  adminPermissions?: string[];
+  isSuperAdmin?: boolean;
   createdAt?: Date;
   updatedAt?: Date;
 }
+
+// Admin permission sets for RBAC
+export const ADMIN_PERMISSION_SETS = {
+  support: ['tickets:read', 'tickets:update', 'users:read'],
+  moderator: ['links:read', 'links:flag', 'links:unflag', 'links:delete', 'users:read', 'users:ban', 'users:unban', 'tickets:read', 'tickets:update'],
+  admin: ['users:read', 'users:ban', 'users:unban', 'users:delete', 'links:read', 'links:flag', 'links:unflag', 'links:delete', 'config:read', 'tickets:read', 'tickets:update', 'audit:read', 'backup:create'],
+  superadmin: ['users:read', 'users:ban', 'users:unban', 'users:delete', 'links:read', 'links:flag', 'links:unflag', 'links:delete', 'config:read', 'config:update', 'tickets:read', 'tickets:update', 'audit:read', 'backup:create', 'backup:restore', 'system:manage'],
+} as const;
+
+// Sensitive fields that should never be exposed in API responses
+export const SENSITIVE_USER_FIELDS = '-password -refreshToken -emailVerificationToken -emailVerificationExpires -resetPasswordToken -resetPasswordExpires -twoFactorSecret';
+
+// Utility function to mask email for logging (PII protection)
+export const maskEmail = (email: string): string => {
+  if (!email || !email.includes('@')) return '***@***';
+  const [localPart, domain] = email.split('@');
+  const maskedLocal = localPart.length > 2
+    ? localPart[0] + '*'.repeat(Math.min(localPart.length - 2, 5)) + localPart[localPart.length - 1]
+    : '*'.repeat(localPart.length);
+  return `${maskedLocal}@${domain}`;
+};
 
 // User document interface with methods
 export interface IUserDocument extends IUser, Document {
@@ -173,6 +202,38 @@ const UserSchema = new Schema<IUserDocument, IUserModel>(
     lastLogin: {
       type: Date,
       default: null,
+    },
+    // Admin moderation fields
+    isBanned: {
+      type: Boolean,
+      default: false,
+      index: true,
+    },
+    banReason: {
+      type: String,
+      trim: true,
+      maxlength: [500, 'Ban reason cannot exceed 500 characters'],
+      default: null,
+    },
+    bannedAt: {
+      type: Date,
+      default: null,
+    },
+    bannedBy: {
+      type: Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    // Admin RBAC permissions
+    adminPermissions: {
+      type: [String],
+      default: [],
+      select: false, // Don't expose by default
+    },
+    isSuperAdmin: {
+      type: Boolean,
+      default: false,
+      index: true,
     },
   },
   {
