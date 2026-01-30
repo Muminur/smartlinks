@@ -2,6 +2,7 @@
 
 import React from 'react';
 import dynamic from 'next/dynamic';
+import { useRouter } from 'next/navigation';
 import {
   Plus,
   Upload,
@@ -55,6 +56,9 @@ const ImportExportDialog = dynamic(() => import('@/components/links/ImportExport
 const SHORT_URL_BASE = process.env.NEXT_PUBLIC_SHORT_URL_BASE || 'http://localhost:5000';
 
 export default function LinksPage() {
+  // Router
+  const router = useRouter();
+
   // State
   const [selectedIds, setSelectedIds] = React.useState<string[]>([]);
   const [createModalOpen, setCreateModalOpen] = React.useState(false);
@@ -136,7 +140,7 @@ export default function LinksPage() {
 
   const handleViewAnalytics = (link: Link) => {
     // Navigate to analytics page
-    window.location.href = `/dashboard/analytics/${link._id}`;
+    router.push(`/dashboard/analytics/${link._id}`);
   };
 
   const handleShowQR = (link: Link) => {
