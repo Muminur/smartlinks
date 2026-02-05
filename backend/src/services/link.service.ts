@@ -595,7 +595,7 @@ class LinkService {
       if (redis && redis.isReady) {
         const cachedLink = await redis.get(cacheKey);
 
-        if (cachedLink) {
+        if (cachedLink && typeof cachedLink === 'string') {
           const link = JSON.parse(cachedLink) as ILinkDocument;
 
           if (link.userId && link.userId.toString() !== userId) {

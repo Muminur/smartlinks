@@ -15,6 +15,7 @@ import metricsRoutes from './metrics.routes';
 import batchRoutes from './batch.routes';
 import vitalsRoutes from './vitals.routes';
 import qrRoutes from './qr.routes';
+import domainRoutes from './domain.routes';
 
 const router = Router();
 
@@ -66,8 +67,10 @@ router.use('/vitals', vitalsRoutes);
 // QR code generation routes
 router.use('/qr', qrRoutes);
 
+// Domain management routes
+router.use('/domains', domainRoutes);
+
 // Future routes will be added here
 // router.use('/users', userRoutes);
-// router.use('/domains', domainRoutes);
 
 export default router;

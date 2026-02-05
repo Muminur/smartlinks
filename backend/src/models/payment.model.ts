@@ -44,6 +44,9 @@ export interface IPaymentDocument extends IPayment, Document {
   markAsCompleted(): Promise<IPaymentDocument>;
   markAsFailed(reason?: string): Promise<IPaymentDocument>;
   processRefund(amount: number, reason: string): Promise<IPaymentDocument>;
+  // Virtual properties
+  isSuccessful: boolean;
+  formattedAmount: string;
 }
 
 // Payment model interface with static methods

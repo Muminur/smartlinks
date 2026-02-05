@@ -156,7 +156,7 @@ export async function extractUrlMetadataWithCache(
     // Check cache first if Redis is available
     if (redisClient && redisClient.isReady) {
       const cached = await redisClient.get(key);
-      if (cached) {
+      if (cached && typeof cached === 'string') {
         logger.debug(`Metadata cache hit for: ${url}`);
         return JSON.parse(cached) as UrlMetadata;
       }

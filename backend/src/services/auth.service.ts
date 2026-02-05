@@ -287,11 +287,11 @@ class AuthService {
 
       return tokens;
     } catch (error) {
-      if (error instanceof jwt.JsonWebTokenError) {
-        throw new UnauthorizedError('Invalid refresh token');
-      }
       if (error instanceof jwt.TokenExpiredError) {
         throw new UnauthorizedError('Refresh token expired');
+      }
+      if (error instanceof jwt.JsonWebTokenError) {
+        throw new UnauthorizedError('Invalid refresh token');
       }
       logger.error('Token refresh error:', error);
       throw error;
@@ -327,11 +327,11 @@ class AuthService {
     try {
       return jwt.verify(token, config.JWT_SECRET) as TokenPayload;
     } catch (error) {
-      if (error instanceof jwt.JsonWebTokenError) {
-        throw new UnauthorizedError('Invalid token');
-      }
       if (error instanceof jwt.TokenExpiredError) {
         throw new UnauthorizedError('Token expired');
+      }
+      if (error instanceof jwt.JsonWebTokenError) {
+        throw new UnauthorizedError('Invalid token');
       }
       throw error;
     }

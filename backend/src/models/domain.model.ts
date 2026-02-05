@@ -31,6 +31,14 @@ export interface IDomainDocument extends IDomain, Document {
   generateVerificationToken(): string;
   markAsVerified(): Promise<IDomainDocument>;
   isExpiringSoon(): boolean;
+  // Virtual properties
+  verificationUrl: string;
+  dnsVerificationInstructions: Array<{
+    type: string;
+    name: string;
+    value: string;
+    instruction: string;
+  }>;
 }
 
 // Domain model interface with static methods
@@ -80,7 +88,6 @@ const DomainSchema = new Schema<IDomainDocument, IDomainModel>(
     },
     verificationToken: {
       type: String,
-      required: [true, 'Verification token is required'],
       unique: true,
     },
     verificationMethod: {
@@ -155,17 +162,14 @@ const DomainSchema = new Schema<IDomainDocument, IDomainModel>(
   }
 );
 
-// Indexes
-DomainSchema.index({ domain: 1 }, { unique: true });
-DomainSchema.index({ userId: 1 });
+// Compound indexes (individual field indexes are defined in the schema)
 DomainSchema.index({ isVerified: 1, isActive: 1 });
-DomainSchema.index({ verificationToken: 1 });
 
 // Pre-save middleware to generate verification token if not present
 DomainSchema.pre('save', function (next) {
   const domain = this as IDomainDocument;
 
-  if (!domain.verificationToken || domain.isNew) {
+  if (!domain.verificationToken) {
     domain.verificationToken = domain.generateVerificationToken();
   }
 
