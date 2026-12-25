@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { Clock } from 'lucide-react';
 import { Alert } from '@/components/ui/Alert';
+import { formatWait } from '@/lib/utils/format-wait';
 
 interface RateLimitEvent {
   endpoint: string;
@@ -39,7 +40,7 @@ export function RateLimitNotification() {
       // Auto-dismiss after countdown
       const dismissTimer = setTimeout(() => {
         setRateLimitInfo(null);
-      }, 3000);
+      }, 8000);
 
       return () => clearTimeout(dismissTimer);
     }
@@ -61,7 +62,7 @@ export function RateLimitNotification() {
           {countdown > 0 && (
             <div className="flex items-center gap-2 text-sm">
               <Clock className="h-3 w-3" />
-              <span>Retry available in {countdown} seconds</span>
+              <span>Retry available in {formatWait(countdown)}</span>
             </div>
           )}
           <p className="text-xs opacity-70">

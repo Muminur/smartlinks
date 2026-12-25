@@ -81,11 +81,7 @@ export function FAQ() {
             </span>
           </h2>
           <p className="text-lg text-muted-foreground">
-            Everything you need to know about ShortLinks. Cannot find what you are looking for?{' '}
-            <a href="/contact" className="font-medium text-primary hover:underline">
-              Contact support
-            </a>
-            .
+            Everything you need to know about ShortLinks.
           </p>
         </motion.div>
 

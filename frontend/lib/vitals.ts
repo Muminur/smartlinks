@@ -1,6 +1,49 @@
 import type { Metric } from 'web-vitals';
 
-// Report Web Vitals to backend analytics
+/** The standard metrics. Next.js also reports its own, and the retired FID */
+const REPORTED = new Set(['CLS', 'LCP', 'INP', 'FCP', 'TTFB']);
+
+/** Metrics already sent for this page load */
+const sent = new Set<string>();
+
+// A page loaded in a background tab is painted late: its timings mean nothing
+let hiddenDuringLoad = false;
+if (typeof document !== 'undefined') {
+  const check = () => {
+    if (document.visibilityState === 'hidden') hiddenDuringLoad = true;
+  };
+  check();
+  if (document.readyState !== 'complete') {
+    document.addEventListener('visibilitychange', check);
+    window.addEventListener(
+      'load',
+      () => document.removeEventListener('visibilitychange', check),
+      { once: true }
+    );
+  }
+}
+
+/** Sends one report, once. Losing it does not matter, so failures are ignored */
+function send(url: string, body: string): void {
+  try {
+    // A string is sent as text/plain, which needs no preflight
+    if (typeof navigator.sendBeacon === 'function') {
+      navigator.sendBeacon(url, body);
+      return;
+    }
+    fetch(url, {
+      method: 'POST',
+      body,
+      keepalive: true,
+      headers: { 'Content-Type': 'text/plain' },
+      credentials: 'omit',
+    }).catch(() => {});
+  } catch {
+    // Reporting must never disturb the page
+  }
+}
+
+/** Reports each standard Web Vital to the backend, once per page load */
 export function reportWebVitals(metric: Metric) {
   // Log to console in development
   if (process.env.NODE_ENV === 'development') {
@@ -10,43 +53,25 @@ export function reportWebVitals(metric: Metric) {
     });
   }
 
-  // Skip sending to backend if no API URL configured
-  if (!process.env.NEXT_PUBLIC_API_URL) {
-    return;
-  }
+  const apiUrl = process.env.NEXT_PUBLIC_API_URL;
+  if (!apiUrl || !REPORTED.has(metric.name) || sent.has(metric.name)) return;
+  if (hiddenDuringLoad || navigator.doNotTrack === '1') return;
+  sent.add(metric.name);
 
-  // Prepare vitals data
-  const body = {
-    name: metric.name,
-    value: metric.value,
-    rating: metric.rating, // 'good', 'needs-improvement', or 'poor'
-    delta: metric.delta,
-    id: metric.id,
-    navigationType: metric.navigationType,
-    page: typeof window !== 'undefined' ? window.location.pathname : '',
-    userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
-    timestamp: new Date().toISOString(),
-  };
-
-  const vitalsUrl = `${process.env.NEXT_PUBLIC_API_URL}/vitals`;
-
-  // Send to backend - completely silent, ignore all errors
-  try {
-    // Use fetch instead of sendBeacon to properly handle CORS
-    if (typeof fetch !== 'undefined') {
-      fetch(vitalsUrl, {
-        method: 'POST',
-        body: JSON.stringify(body),
-        keepalive: true,
-        headers: { 'Content-Type': 'application/json' },
-        mode: 'cors', // Explicit CORS mode
-      }).catch(() => {
-        // Silently ignore - vitals reporting is non-critical
-      });
-    }
-  } catch {
-    // Silently ignore - vitals reporting is non-critical
-  }
+  send(
+    `${apiUrl}/vitals`,
+    JSON.stringify({
+      name: metric.name,
+      value: metric.value,
+      rating: metric.rating, // 'good', 'needs-improvement', or 'poor'
+      delta: metric.delta,
+      id: metric.id,
+      navigationType: metric.navigationType,
+      page: window.location.pathname,
+      userAgent: navigator.userAgent,
+      timestamp: new Date().toISOString(),
+    })
+  );
 }
 
 // Web Vitals thresholds for reporting

@@ -32,7 +32,6 @@ export function TopPerformingLinks({ links: propLinks, loading: propLoading = fa
     queryFn: () => getTrendingLinks('week', 5),
     enabled: !propLinks, // Only fetch if no links prop provided
     staleTime: 60000, // 1 minute
-    retry: 2,
   });
 
   // Transform fetched trending links to PerformingLink format

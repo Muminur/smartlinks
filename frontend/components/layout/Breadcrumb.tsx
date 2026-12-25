@@ -8,7 +8,12 @@ import { Fragment } from 'react';
 interface BreadcrumbItem {
   label: string;
   href: string;
+  /** False for path segments that have no page of their own */
+  isPage: boolean;
 }
+
+// /dashboard/domains/<id> only exists as the parent of its analytics page
+const SEGMENT_WITHOUT_PAGE = /^\/dashboard\/domains\/(?!docs$)[^/]+$/;
 
 function generateBreadcrumbs(pathname: string): BreadcrumbItem[] {
   // Remove trailing slash and split
@@ -48,6 +53,7 @@ function generateBreadcrumbs(pathname: string): BreadcrumbItem[] {
     breadcrumbs.push({
       label,
       href: currentPath,
+      isPage: !SEGMENT_WITHOUT_PAGE.test(currentPath),
     });
   });
 
@@ -87,6 +93,8 @@ export function Breadcrumb() {
               >
                 {truncateLabel(item.label)}
               </span>
+            ) : !item.isPage ? (
+              <span className="text-muted-foreground">{truncateLabel(item.label)}</span>
             ) : (
               <Link
                 href={item.href}
@@ -122,7 +130,7 @@ export function MobileBreadcrumb() {
       {breadcrumbs.length > 1 && (
         <>
           <Link
-            href={breadcrumbs[breadcrumbs.length - 2]?.href || '/dashboard'}
+            href={breadcrumbs.slice(0, -1).findLast((item) => item.isPage)?.href || '/dashboard'}
             className="text-muted-foreground hover:text-orange-600 dark:hover:text-orange-400"
           >
             <ChevronRight className="h-4 w-4 rotate-180" />

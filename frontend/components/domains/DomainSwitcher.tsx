@@ -133,9 +133,6 @@ export function DomainSwitcher({
                 />
                 <Globe className="mr-2 h-4 w-4 text-muted-foreground" />
                 <span className="flex-1 truncate">{domain.domain}</span>
-                {domain.isDefault && (
-                  <span className="ml-2 text-xs text-muted-foreground">(Default)</span>
-                )}
               </CommandItem>
             ))}
           </CommandGroup>

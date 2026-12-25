@@ -16,9 +16,9 @@ import { Input } from '@/components/ui/Input';
 import { Label } from '@/components/ui/label';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { DNSConfigGuide } from './DNSConfigGuide';
+import { HttpFileGuide } from './HttpFileGuide';
 import { useAddDomain } from '@/hooks/useDomains';
 import type { Domain } from '@/lib/api/domains';
-import { toast } from 'sonner';
 import { ChevronLeft, ChevronRight, Globe, Shield, CheckCircle2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
@@ -30,7 +30,7 @@ const domainSchema = z.object({
       /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/i,
       'Invalid domain format'
     ),
-  verificationMethod: z.enum(['dns', 'file', 'meta']),
+  verificationMethod: z.enum(['dns', 'http']),
 });
 
 type DomainFormData = z.infer<typeof domainSchema>;
@@ -60,9 +60,8 @@ export function AddDomainWizard({ open, onOpenChange, onSuccess }: AddDomainWiza
       const domain = await addMutation.mutateAsync(data);
       setCreatedDomain(domain);
       setStep(3);
-      toast.success('Domain added successfully!');
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Failed to add domain');
+    } catch {
+      // useAddDomain has shown the server's message
     }
   };
 
@@ -107,7 +106,7 @@ export function AddDomainWizard({ open, onOpenChange, onSuccess }: AddDomainWiza
           {[
             { num: 1, label: 'Domain', icon: Globe },
             { num: 2, label: 'Verification', icon: Shield },
-            { num: 3, label: 'DNS Setup', icon: CheckCircle2 },
+            { num: 3, label: 'Setup', icon: CheckCircle2 },
           ].map(({ num, label, icon: Icon }) => (
             <React.Fragment key={num}>
               <div className="flex flex-col items-center gap-2">
@@ -170,7 +169,7 @@ export function AddDomainWizard({ open, onOpenChange, onSuccess }: AddDomainWiza
 
               <div className="rounded-lg border border-blue-500/20 bg-blue-500/5 p-4">
                 <p className="text-sm text-blue-700 dark:text-blue-300">
-                  <strong>Note:</strong> You&apos;ll need access to your domain&apos;s DNS settings to complete verification.
+                  <strong>Note:</strong> You&apos;ll need access to your domain&apos;s DNS settings or its web server to complete verification.
                 </p>
               </div>
             </div>
@@ -184,7 +183,7 @@ export function AddDomainWizard({ open, onOpenChange, onSuccess }: AddDomainWiza
                 <RadioGroup
                   value={form.watch('verificationMethod')}
                   onValueChange={(value) =>
-                    form.setValue('verificationMethod', value as 'dns' | 'file' | 'meta')
+                    form.setValue('verificationMethod', value as 'dns' | 'http')
                   }
                   className="space-y-3"
                 >
@@ -200,14 +199,14 @@ export function AddDomainWizard({ open, onOpenChange, onSuccess }: AddDomainWiza
                     </div>
                   </div>
 
-                  <div className="flex items-start space-x-3 rounded-lg border p-4 hover:bg-accent transition-colors opacity-60">
-                    <RadioGroupItem value="file" id="file" disabled className="mt-1" />
+                  <div className="flex items-start space-x-3 rounded-lg border p-4 hover:bg-accent transition-colors">
+                    <RadioGroupItem value="http" id="http" className="mt-1" />
                     <div className="flex-1">
-                      <Label htmlFor="file" className="text-base font-semibold cursor-not-allowed">
-                        File Upload (Coming Soon)
+                      <Label htmlFor="http" className="text-base font-semibold cursor-pointer">
+                        File Upload
                       </Label>
                       <p className="text-sm text-muted-foreground mt-1">
-                        Upload a verification file to your web server.
+                        Serve a verification file from your web server.
                       </p>
                     </div>
                   </div>
@@ -236,18 +235,26 @@ export function AddDomainWizard({ open, onOpenChange, onSuccess }: AddDomainWiza
                   <CheckCircle2 className="h-5 w-5 text-green-600" />
                   <h3 className="text-lg font-semibold">Domain Added Successfully!</h3>
                 </div>
-                <p className="text-sm text-muted-foreground mb-4">
-                  Now configure your DNS records to complete verification.
-                </p>
-                <DNSConfigGuide domain={createdDomain} />
+                {createdDomain.verificationMethod === 'http' ? (
+                  <HttpFileGuide domain={createdDomain} />
+                ) : (
+                  <>
+                    <p className="text-sm text-muted-foreground mb-4">
+                      Now configure your DNS records to complete verification.
+                    </p>
+                    <DNSConfigGuide domain={createdDomain} />
+                  </>
+                )}
               </div>
 
-              <div className="rounded-lg border border-yellow-500/20 bg-yellow-500/5 p-4">
-                <p className="text-sm text-yellow-700 dark:text-yellow-300">
-                  <strong>DNS Propagation:</strong> It may take up to 24-48 hours for DNS changes
-                  to propagate globally. You can verify your domain after making these changes.
-                </p>
-              </div>
+              {createdDomain.verificationMethod !== 'http' && (
+                <div className="rounded-lg border border-yellow-500/20 bg-yellow-500/5 p-4">
+                  <p className="text-sm text-yellow-700 dark:text-yellow-300">
+                    <strong>DNS Propagation:</strong> It may take up to 24-48 hours for DNS changes
+                    to propagate globally. You can verify your domain after making these changes.
+                  </p>
+                </div>
+              )}
             </div>
           )}
 

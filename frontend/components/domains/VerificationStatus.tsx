@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import type { Domain } from '@/lib/api/domains';
+import { HttpFileGuide } from './HttpFileGuide';
 import { useVerifyDomain, useDomainStatus } from '@/hooks/useDomains';
 import {
   CheckCircle2,
@@ -41,7 +42,11 @@ export function VerificationStatus({
   const [lastChecked, setLastChecked] = React.useState<Date | null>(null);
   const [rateLimitWarning, setRateLimitWarning] = React.useState(false);
 
-  const verifyMutation = useVerifyDomain();
+  const isHttp = domain.verificationMethod === 'http';
+  const verifyMutation = useVerifyDomain(
+    // The server words every failure as a DNS one
+    isHttp ? 'The verification file could not be read. Check its URL and content.' : undefined
+  );
   const { data: statusData, refetch: refetchStatus } = useDomainStatus(domain._id);
 
   const handleVerify = async () => {
@@ -60,17 +65,12 @@ export function VerificationStatus({
       const result = await verifyMutation.mutateAsync(domain._id);
       setLastChecked(new Date());
 
-      if (result.verified) {
-        toast.success('Domain verified successfully!');
-        onVerified?.();
-      } else {
-        toast.warning(result.message || 'Domain verification pending. Please check DNS records.');
-      }
+      if (result.verified) onVerified?.();
 
       // Refresh status
       refetchStatus();
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Verification failed');
+    } catch {
+      // useVerifyDomain has shown the message
     } finally {
       setIsChecking(false);
     }
@@ -104,122 +104,128 @@ export function VerificationStatus({
         <DialogHeader>
           <DialogTitle className="text-2xl font-bold">Domain Verification</DialogTitle>
           <DialogDescription>
-            Check the status of your DNS records for {domain.domain}
+            {isHttp ? 'Verify' : 'Check the status of your DNS records for'} {domain.domain}
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-6 py-4">
-          {/* Overall Progress */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-sm font-medium">Verification Progress</span>
-              <span className="text-sm text-muted-foreground">
-                {verifiedCount} / {totalCount} records verified
-              </span>
-            </div>
-            <Progress value={progressPercent} className="h-3" />
-          </div>
+          {isHttp ? (
+            <HttpFileGuide domain={domain} />
+          ) : (
+            <>
+              {/* Overall Progress */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-medium">Verification Progress</span>
+                  <span className="text-sm text-muted-foreground">
+                    {verifiedCount} / {totalCount} records verified
+                  </span>
+                </div>
+                <Progress value={progressPercent} className="h-3" />
+              </div>
 
-          {/* DNS Records Status */}
-          <div className="space-y-3">
-            <h4 className="text-sm font-semibold">DNS Records Status</h4>
-            <div className="space-y-2">
-              {records.map((record, index) => {
-                const status = getRecordStatus(record.verified);
-                const StatusIcon = status.icon;
+              {/* DNS Records Status */}
+              <div className="space-y-3">
+                <h4 className="text-sm font-semibold">DNS Records Status</h4>
+                <div className="space-y-2">
+                  {records.map((record, index) => {
+                    const status = getRecordStatus(record.verified);
+                    const StatusIcon = status.icon;
 
-                return (
-                  <div
-                    key={index}
-                    className={cn(
-                      'flex items-start gap-3 rounded-lg border p-4 transition-all duration-300',
-                      status.bgClassName
-                    )}
-                  >
-                    <StatusIcon className={cn('h-5 w-5 mt-0.5 shrink-0', status.className)} />
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-2 mb-1">
-                        <Badge variant="outline" className="font-mono">
-                          {record.type}
-                        </Badge>
-                        <span className="text-xs font-medium">{status.label}</span>
-                      </div>
-                      <div className="space-y-1">
-                        <div className="text-sm">
-                          <span className="text-muted-foreground">Name:</span>{' '}
-                          <code className="rounded bg-muted px-2 py-0.5 font-mono text-xs">
-                            {record.name}
-                          </code>
-                        </div>
-                        <div className="text-sm break-all">
-                          <span className="text-muted-foreground">Value:</span>{' '}
-                          <code className="rounded bg-muted px-2 py-0.5 font-mono text-xs">
-                            {record.value}
-                          </code>
-                        </div>
-                        {record.lastChecked && (
-                          <div className="text-xs text-muted-foreground">
-                            Last checked: {new Date(record.lastChecked).toLocaleString()}
-                          </div>
+                    return (
+                      <div
+                        key={index}
+                        className={cn(
+                          'flex items-start gap-3 rounded-lg border p-4 transition-all duration-300',
+                          status.bgClassName
                         )}
+                      >
+                        <StatusIcon className={cn('h-5 w-5 mt-0.5 shrink-0', status.className)} />
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-2 mb-1">
+                            <Badge variant="outline" className="font-mono">
+                              {record.type}
+                            </Badge>
+                            <span className="text-xs font-medium">{status.label}</span>
+                          </div>
+                          <div className="space-y-1">
+                            <div className="text-sm">
+                              <span className="text-muted-foreground">Name:</span>{' '}
+                              <code className="rounded bg-muted px-2 py-0.5 font-mono text-xs">
+                                {record.name}
+                              </code>
+                            </div>
+                            <div className="text-sm break-all">
+                              <span className="text-muted-foreground">Value:</span>{' '}
+                              <code className="rounded bg-muted px-2 py-0.5 font-mono text-xs">
+                                {record.value}
+                              </code>
+                            </div>
+                            {record.lastChecked && (
+                              <div className="text-xs text-muted-foreground">
+                                Last checked: {new Date(record.lastChecked).toLocaleString()}
+                              </div>
+                            )}
+                          </div>
+                        </div>
                       </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Warning Messages */}
+              {verifiedCount === 0 && (
+                <div className="rounded-lg border border-yellow-500/20 bg-yellow-500/5 p-4">
+                  <div className="flex items-start gap-3">
+                    <AlertCircle className="h-5 w-5 text-yellow-600 shrink-0 mt-0.5" />
+                    <div className="flex-1">
+                      <h5 className="text-sm font-semibold text-yellow-700 dark:text-yellow-300">
+                        DNS Records Not Found
+                      </h5>
+                      <p className="text-sm text-yellow-600 dark:text-yellow-400 mt-1">
+                        We couldn&apos;t find any of the required DNS records. Please ensure you&apos;ve added
+                        them to your domain provider. DNS changes can take 5-10 minutes to propagate.
+                      </p>
                     </div>
                   </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Warning Messages */}
-          {verifiedCount === 0 && (
-            <div className="rounded-lg border border-yellow-500/20 bg-yellow-500/5 p-4">
-              <div className="flex items-start gap-3">
-                <AlertCircle className="h-5 w-5 text-yellow-600 shrink-0 mt-0.5" />
-                <div className="flex-1">
-                  <h5 className="text-sm font-semibold text-yellow-700 dark:text-yellow-300">
-                    DNS Records Not Found
-                  </h5>
-                  <p className="text-sm text-yellow-600 dark:text-yellow-400 mt-1">
-                    We couldn&apos;t find any of the required DNS records. Please ensure you&apos;ve added
-                    them to your domain provider. DNS changes can take 5-10 minutes to propagate.
-                  </p>
                 </div>
-              </div>
-            </div>
-          )}
+              )}
 
-          {verifiedCount > 0 && verifiedCount < totalCount && (
-            <div className="rounded-lg border border-blue-500/20 bg-blue-500/5 p-4">
-              <div className="flex items-start gap-3">
-                <Clock className="h-5 w-5 text-blue-600 shrink-0 mt-0.5" />
-                <div className="flex-1">
-                  <h5 className="text-sm font-semibold text-blue-700 dark:text-blue-300">
-                    Partial Verification
-                  </h5>
-                  <p className="text-sm text-blue-600 dark:text-blue-400 mt-1">
-                    Some DNS records have been verified. Please ensure all records are added
-                    correctly and allow time for DNS propagation.
-                  </p>
+              {verifiedCount > 0 && verifiedCount < totalCount && (
+                <div className="rounded-lg border border-blue-500/20 bg-blue-500/5 p-4">
+                  <div className="flex items-start gap-3">
+                    <Clock className="h-5 w-5 text-blue-600 shrink-0 mt-0.5" />
+                    <div className="flex-1">
+                      <h5 className="text-sm font-semibold text-blue-700 dark:text-blue-300">
+                        Partial Verification
+                      </h5>
+                      <p className="text-sm text-blue-600 dark:text-blue-400 mt-1">
+                        Some DNS records have been verified. Please ensure all records are added
+                        correctly and allow time for DNS propagation.
+                      </p>
+                    </div>
+                  </div>
                 </div>
-              </div>
-            </div>
-          )}
+              )}
 
-          {verifiedCount === totalCount && (
-            <div className="rounded-lg border border-green-500/20 bg-green-500/5 p-4">
-              <div className="flex items-start gap-3">
-                <CheckCircle2 className="h-5 w-5 text-green-600 shrink-0 mt-0.5" />
-                <div className="flex-1">
-                  <h5 className="text-sm font-semibold text-green-700 dark:text-green-300">
-                    Verification Complete!
-                  </h5>
-                  <p className="text-sm text-green-600 dark:text-green-400 mt-1">
-                    All DNS records have been verified. Your domain is ready to use for creating
-                    short links.
-                  </p>
+              {verifiedCount === totalCount && (
+                <div className="rounded-lg border border-green-500/20 bg-green-500/5 p-4">
+                  <div className="flex items-start gap-3">
+                    <CheckCircle2 className="h-5 w-5 text-green-600 shrink-0 mt-0.5" />
+                    <div className="flex-1">
+                      <h5 className="text-sm font-semibold text-green-700 dark:text-green-300">
+                        Verification Complete!
+                      </h5>
+                      <p className="text-sm text-green-600 dark:text-green-400 mt-1">
+                        All DNS records have been verified. Your domain is ready to use for creating
+                        short links.
+                      </p>
+                    </div>
+                  </div>
                 </div>
-              </div>
-            </div>
+              )}
+            </>
           )}
 
           {/* Rate Limit Warning */}
@@ -240,14 +246,16 @@ export function VerificationStatus({
           )}
 
           {/* Propagation Info */}
-          <div className="rounded-lg border border-purple-500/20 bg-purple-500/5 p-4">
-            <h5 className="text-sm font-semibold mb-2">DNS Propagation Timeline</h5>
-            <ul className="text-sm text-muted-foreground space-y-1 ml-4 list-disc">
-              <li><strong>5-10 minutes:</strong> Minimum time for initial propagation</li>
-              <li><strong>1-2 hours:</strong> Most DNS servers updated</li>
-              <li><strong>24-48 hours:</strong> Full global propagation (rare cases)</li>
-            </ul>
-          </div>
+          {!isHttp && (
+            <div className="rounded-lg border border-purple-500/20 bg-purple-500/5 p-4">
+              <h5 className="text-sm font-semibold mb-2">DNS Propagation Timeline</h5>
+              <ul className="text-sm text-muted-foreground space-y-1 ml-4 list-disc">
+                <li><strong>5-10 minutes:</strong> Minimum time for initial propagation</li>
+                <li><strong>1-2 hours:</strong> Most DNS servers updated</li>
+                <li><strong>24-48 hours:</strong> Full global propagation (rare cases)</li>
+              </ul>
+            </div>
+          )}
         </div>
 
         {/* Actions */}

@@ -1,211 +1,128 @@
 'use client';
 
-import { useEffect, useState, Suspense } from 'react';
+import { useEffect, useRef, useState, Suspense } from 'react';
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuthStore } from '@/stores/auth-store';
 import { authApi } from '@/lib/api/auth';
-import { STORAGE_KEYS } from '@/lib/constants';
+import { restoreSession, type ApiError } from '@/lib/axios';
+import { OAUTH_RETURN_KEY, safeReturnPath } from '@/lib/utils/safe-redirect';
 
-/**
- * OAuth Callback Content Component
- * Handles the OAuth callback after successful authentication with Google/GitHub
- */
-function OAuthCallbackContent() {
-  const router = useRouter();
-  const searchParams = useSearchParams();
-  const { setUser, setToken } = useAuthStore();
-  const [status, setStatus] = useState<'loading' | 'success' | 'error'>('loading');
-  const [errorMessage, setErrorMessage] = useState<string>('');
+const BANNED = 'This account has been suspended. Contact support if you think this is a mistake.';
+const FAILED = 'Sign-in with that provider failed. Please try again.';
 
-  useEffect(() => {
-    const handleCallback = async () => {
-      try {
-        // Extract token from URL query parameters
-        const token = searchParams.get('token');
-        const error = searchParams.get('error');
+/** The codes the backend can send (controllers/oauth.controller.ts) */
+const ERROR_MESSAGES: Record<string, string> = {
+  oauth_denied: 'The sign-in request was cancelled.',
+  no_code: 'The provider did not return an authorization code. Please try again.',
+  invalid_state:
+    'This sign-in attempt expired or was started in another browser. Please start again.',
+  email_not_verified:
+    'Your email address is not verified with the provider. Verify it there, then try again.',
+  account_banned: BANNED,
+  oauth_failed: FAILED,
+};
 
-        // Handle error cases from OAuth provider
-        if (error) {
-          let message = 'Authentication failed. Please try again.';
-          switch (error) {
-            case 'oauth_denied':
-              message = 'You denied the authentication request.';
-              break;
-            case 'oauth_failed':
-              message = 'OAuth authentication failed. Please try again.';
-              break;
-            case 'no_code':
-              message = 'No authorization code received. Please try again.';
-              break;
-            default:
-              message = `Authentication error: ${error}`;
-          }
-          setErrorMessage(message);
-          setStatus('error');
-
-          // Redirect to login after showing error
-          setTimeout(() => {
-            router.push(`/login?error=${error}`);
-          }, 2000);
-          return;
-        }
-
-        // Check if token is present
-        if (!token) {
-          setErrorMessage('No authentication token received.');
-          setStatus('error');
-          setTimeout(() => {
-            router.push('/login?error=no_token');
-          }, 2000);
-          return;
-        }
-
-        // Store the token in localStorage for the axios interceptor
-        localStorage.setItem(STORAGE_KEYS.AUTH_TOKEN, token);
-
-        // Set token in Zustand store
-        setToken(token);
-
-        // Fetch current user using the token
-        const response = await authApi.getCurrentUser();
-
-        if (response.success && response.data?.user) {
-          // Store user in Zustand store
-          setUser(response.data.user);
-          setStatus('success');
-
-          // Redirect to dashboard
-          setTimeout(() => {
-            router.push('/dashboard');
-          }, 500);
-        } else {
-          // Failed to get user, clear token and redirect to login
-          localStorage.removeItem(STORAGE_KEYS.AUTH_TOKEN);
-          setToken(null);
-          setErrorMessage('Failed to retrieve user information.');
-          setStatus('error');
-
-          setTimeout(() => {
-            router.push('/login?error=oauth_failed');
-          }, 2000);
-        }
-      } catch (err: unknown) {
-        const errObj = err as { message?: string; code?: string; status?: number };
-        console.error('OAuth callback error:', errObj.message || 'Unknown error', errObj.code || '', errObj.status || '');
-
-        // Clear any stored token on error
-        localStorage.removeItem(STORAGE_KEYS.AUTH_TOKEN);
-        setToken(null);
-
-        setErrorMessage(errObj.message || 'An unexpected error occurred.');
-        setStatus('error');
-
-        setTimeout(() => {
-          router.push('/login?error=oauth_failed');
-        }, 2000);
-      }
-    };
-
-    handleCallback();
-  }, [searchParams, router, setUser, setToken]);
-
+function Panel({ children }: { children: React.ReactNode }) {
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-gray-900 via-blue-900 to-purple-900">
-      <div className="bg-white dark:bg-gray-800 rounded-lg shadow-xl p-8 max-w-md w-full mx-4">
-        {status === 'loading' && (
-          <div className="text-center">
-            <div className="inline-block animate-spin rounded-full h-12 w-12 border-4 border-blue-500 border-t-transparent mb-4"></div>
-            <h2 className="text-xl font-semibold text-gray-900 dark:text-white mb-2">
-              Completing Sign In
-            </h2>
-            <p className="text-gray-600 dark:text-gray-400">
-              Please wait while we verify your credentials...
-            </p>
-          </div>
-        )}
-
-        {status === 'success' && (
-          <div className="text-center">
-            <div className="inline-flex items-center justify-center w-12 h-12 rounded-full bg-green-100 dark:bg-green-900 mb-4">
-              <svg
-                className="w-6 h-6 text-green-600 dark:text-green-400"
-                fill="none"
-                stroke="currentColor"
-                viewBox="0 0 24 24"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M5 13l4 4L19 7"
-                />
-              </svg>
-            </div>
-            <h2 className="text-xl font-semibold text-gray-900 dark:text-white mb-2">
-              Sign In Successful
-            </h2>
-            <p className="text-gray-600 dark:text-gray-400">
-              Redirecting to your dashboard...
-            </p>
-          </div>
-        )}
-
-        {status === 'error' && (
-          <div className="text-center">
-            <div className="inline-flex items-center justify-center w-12 h-12 rounded-full bg-red-100 dark:bg-red-900 mb-4">
-              <svg
-                className="w-6 h-6 text-red-600 dark:text-red-400"
-                fill="none"
-                stroke="currentColor"
-                viewBox="0 0 24 24"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M6 18L18 6M6 6l12 12"
-                />
-              </svg>
-            </div>
-            <h2 className="text-xl font-semibold text-gray-900 dark:text-white mb-2">
-              Authentication Failed
-            </h2>
-            <p className="text-gray-600 dark:text-gray-400 mb-4">
-              {errorMessage}
-            </p>
-            <p className="text-sm text-gray-500 dark:text-gray-500">
-              Redirecting to login page...
-            </p>
-          </div>
-        )}
+    <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-gray-900 via-blue-900 to-purple-900">
+      <div className="mx-4 w-full max-w-md rounded-lg bg-white p-8 text-center text-gray-900 shadow-xl dark:bg-gray-800 dark:text-white">
+        {children}
       </div>
     </div>
   );
 }
 
+const loading = (
+  <Panel>
+    <div
+      role="status"
+      aria-label="Completing sign in"
+      className="mb-4 inline-block h-12 w-12 animate-spin rounded-full border-4 border-blue-500 border-t-transparent"
+    />
+    <h2 className="text-xl font-semibold">Completing Sign In</h2>
+  </Panel>
+);
+
 /**
- * OAuth Callback Page
- * Wrapped in Suspense as required by Next.js 16 for useSearchParams
+ * Where the backend sends the browser after Google/GitHub sign-in. The URL only
+ * carries `status` or `error`; the access token is obtained with the refresh
+ * cookie, never read from the URL.
  */
+function OAuthCallbackContent() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const [failure, setFailure] = useState<string | null>(null);
+  // Run once: cleaning the URL changes searchParams, and dev mode runs effects twice
+  const handled = useRef(false);
+
+  useEffect(() => {
+    if (handled.current) return;
+    handled.current = true;
+
+    const status = searchParams.get('status');
+    const error = searchParams.get('error');
+    // Drop the query (and anything an old link put there, such as a token)
+    const cleanUrl = () => window.history.replaceState(null, '', window.location.pathname);
+
+    if (error) {
+      cleanUrl();
+      setFailure(ERROR_MESSAGES[error] ?? FAILED);
+      return;
+    }
+
+    if (status !== 'success') {
+      cleanUrl();
+      router.replace(useAuthStore.getState().token ? '/dashboard' : '/login');
+      return;
+    }
+
+    const signIn = async () => {
+      try {
+        await restoreSession();
+        const response = await authApi.getCurrentUser();
+        if (!response.data?.user) throw new Error('No user in response');
+        useAuthStore.getState().setUser(response.data.user);
+
+        const returnTo = safeReturnPath(sessionStorage.getItem(OAUTH_RETURN_KEY));
+        sessionStorage.removeItem(OAUTH_RETURN_KEY);
+        router.replace(returnTo);
+      } catch (caught) {
+        const { status: httpStatus, code } = caught as Partial<ApiError>;
+        if (code === 'ACCOUNT_BANNED') {
+          useAuthStore.getState().logout();
+          cleanUrl();
+          setFailure(BANNED);
+        } else if (httpStatus === 401) {
+          router.replace('/login?reason=signin_incomplete');
+        } else {
+          // Transient: the query stays, so reloading tries again
+          setFailure('We could not finish signing you in. Reload this page to try again.');
+        }
+      }
+    };
+
+    void signIn();
+  }, [searchParams, router]);
+
+  if (!failure) return loading;
+
+  return (
+    <Panel>
+      <h2 className="mb-2 text-xl font-semibold">Sign In Failed</h2>
+      <p role="alert" className="mb-6 text-gray-600 dark:text-gray-300">
+        {failure}
+      </p>
+      <Link href="/login" className="font-semibold text-orange-600 hover:underline">
+        Back to sign in
+      </Link>
+    </Panel>
+  );
+}
+
 export default function OAuthCallbackPage() {
   return (
-    <Suspense
-      fallback={
-        <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-gray-900 via-blue-900 to-purple-900">
-          <div className="bg-white dark:bg-gray-800 rounded-lg shadow-xl p-8 max-w-md w-full mx-4">
-            <div className="text-center">
-              <div className="inline-block animate-spin rounded-full h-12 w-12 border-4 border-blue-500 border-t-transparent mb-4"></div>
-              <h2 className="text-xl font-semibold text-gray-900 dark:text-white mb-2">
-                Loading
-              </h2>
-              <p className="text-gray-600 dark:text-gray-400">
-                Please wait...
-              </p>
-            </div>
-          </div>
-        </div>
-      }
-    >
+    <Suspense fallback={loading}>
       <OAuthCallbackContent />
     </Suspense>
   );

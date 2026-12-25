@@ -1,7 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import type { PaginatedResponse } from '@/types';
-import type { Domain, DomainFilters, AddDomainData, UpdateDomainData } from '@/lib/api/domains';
+import type { DomainFilters, AddDomainData, UpdateDomainData } from '@/lib/api/domains';
 import * as domainsApi from '@/lib/api/domains';
 
 /**
@@ -31,13 +30,6 @@ export function useDomains(
     queryKey: domainsKeys.list(filters || {}),
     queryFn: () => domainsApi.getDomains(filters),
     staleTime: 30000, // 30 seconds
-    retry: (failureCount, error) => {
-      const err = error as { status?: number };
-      if (err.status === 401 || err.status === 403) {
-        return false;
-      }
-      return failureCount < 2;
-    },
   });
 }
 
@@ -105,7 +97,7 @@ export function useDeleteDomain() {
 /**
  * Hook to verify a domain
  */
-export function useVerifyDomain() {
+export function useVerifyDomain(failureMessage?: string) {
   const queryClient = useQueryClient();
 
   return useMutation({
@@ -122,25 +114,7 @@ export function useVerifyDomain() {
       }
     },
     onError: (error: Error) => {
-      toast.error(error.message || 'Failed to verify domain');
-    },
-  });
-}
-
-/**
- * Hook to set a domain as default
- */
-export function useSetDefaultDomain() {
-  const queryClient = useQueryClient();
-
-  return useMutation({
-    mutationFn: (id: string) => domainsApi.setDefaultDomain(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: domainsKeys.lists() });
-      toast.success('Default domain updated');
-    },
-    onError: (error: Error) => {
-      toast.error(error.message || 'Failed to set default domain');
+      toast.error(failureMessage ?? (error.message || 'Failed to verify domain'));
     },
   });
 }
@@ -180,13 +154,6 @@ export function useDomainAnalytics(
     queryFn: () => domainsApi.getDomainAnalytics(id, params),
     enabled: !!id,
     staleTime: 60000, // 1 minute
-    retry: (failureCount, error) => {
-      const err = error as { status?: number };
-      if (err.status === 401 || err.status === 403 || err.status === 404) {
-        return false;
-      }
-      return failureCount < 2;
-    },
   });
 }
 
@@ -199,13 +166,6 @@ export function useSSLInfo(id: string) {
     queryFn: () => domainsApi.getSSLInfo(id),
     enabled: !!id,
     staleTime: 300000, // 5 minutes
-    retry: (failureCount, error) => {
-      const err = error as { status?: number };
-      if (err.status === 401 || err.status === 403 || err.status === 404) {
-        return false;
-      }
-      return failureCount < 2;
-    },
   });
 }
 
@@ -218,12 +178,5 @@ export function useSSLExpiration(id: string) {
     queryFn: () => domainsApi.getSSLExpiration(id),
     enabled: !!id,
     staleTime: 300000, // 5 minutes
-    retry: (failureCount, error) => {
-      const err = error as { status?: number };
-      if (err.status === 401 || err.status === 403 || err.status === 404) {
-        return false;
-      }
-      return failureCount < 2;
-    },
   });
 }

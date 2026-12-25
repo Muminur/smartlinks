@@ -8,7 +8,6 @@ import {
   Link as LinkIcon,
   Upload,
   BarChart,
-  QrCode,
   X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/Button';
@@ -38,8 +37,7 @@ export function QuickActions() {
       label: 'Create Short Link',
       icon: LinkIcon,
       action: () => {
-        // TODO: Open create link modal
-        console.log('Create short link');
+        router.push('/dashboard/links?create=1');
         setIsOpen(false);
       },
       color: 'bg-orange-600 hover:bg-orange-700 shadow-lg shadow-orange-500/30',
@@ -49,7 +47,7 @@ export function QuickActions() {
       label: 'Import Links',
       icon: Upload,
       action: () => {
-        router.push('/dashboard/links/import');
+        router.push('/dashboard/links?import=1');
         setIsOpen(false);
       },
       color: 'bg-amber-600 hover:bg-amber-700 shadow-lg shadow-amber-500/30',
@@ -63,17 +61,6 @@ export function QuickActions() {
         setIsOpen(false);
       },
       color: 'bg-orange-500 hover:bg-orange-600 shadow-lg shadow-orange-400/30',
-    },
-    {
-      id: 'generate-qr',
-      label: 'Generate QR Code',
-      icon: QrCode,
-      action: () => {
-        // TODO: Open QR code generator modal
-        console.log('Generate QR code');
-        setIsOpen(false);
-      },
-      color: 'bg-orange-700 hover:bg-orange-800 shadow-lg shadow-orange-600/30',
     },
   ];
 

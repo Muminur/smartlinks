@@ -6,9 +6,10 @@ import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Share2 } from 'lucide-react';
-import { API_ENDPOINTS, CHART_COLORS_ARRAY } from '@/lib/constants';
-import api from '@/lib/axios';
-import type { DateRange, ReferrerData } from '@/types/analytics';
+import { CHART_COLORS_ARRAY } from '@/lib/constants';
+import { errorWithWait } from '@/lib/utils/format-wait';
+import { getReferrerAnalytics } from '@/lib/api/analytics';
+import type { DateRange } from '@/types/analytics';
 
 // Dynamically import Recharts components
 const PieChart = dynamic(() => import('recharts').then((mod) => mod.PieChart), { ssr: false });
@@ -34,94 +35,20 @@ interface TrafficSource {
 export default function TrafficSourcesChart({ linkId, dateRange }: TrafficSourcesChartProps) {
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
 
-  const { data, isLoading, error } = useQuery<{
-    success: boolean;
-    data: { topReferrers?: ReferrerData[]; referrerTypeBreakdown?: ReferrerData[] };
-  }>({
+  const { data, isLoading, error } = useQuery({
     queryKey: ['analytics-traffic-sources', linkId, dateRange],
-    queryFn: async () => {
-      const params = {
-        startDate: dateRange.start.toISOString(),
-        endDate: dateRange.end.toISOString(),
-      };
-
-      const endpoint =
-        linkId === 'all'
-          ? API_ENDPOINTS.ANALYTICS.USER
-          : API_ENDPOINTS.ANALYTICS.REFERRERS(linkId);
-
-      const response = await api.get(endpoint, { params });
-      return response.data;
-    },
+    queryFn: () => getReferrerAnalytics(linkId, dateRange),
   });
 
-  // Get referrer data from response (handle different backend response formats)
-  const referrerList = data?.data?.topReferrers || data?.data?.referrerTypeBreakdown || [];
-
-  // Categorize traffic sources
-  const categorizeSource = (referrer: string): string => {
-    if (!referrer || referrer === 'Direct' || referrer === 'direct') return 'Direct';
-
-    const domain = referrer.toLowerCase();
-
-    // Social media
-    if (
-      domain.includes('facebook') ||
-      domain.includes('twitter') ||
-      domain.includes('instagram') ||
-      domain.includes('linkedin') ||
-      domain.includes('tiktok') ||
-      domain.includes('youtube')
-    ) {
-      return 'Social';
-    }
-
-    // Search engines
-    if (
-      domain.includes('google') ||
-      domain.includes('bing') ||
-      domain.includes('yahoo') ||
-      domain.includes('duckduckgo')
-    ) {
-      return 'Search';
-    }
-
-    // Email
-    if (domain.includes('mail') || domain.includes('email')) {
-      return 'Email';
-    }
-
-    return 'Other';
-  };
-
-  const trafficSources: TrafficSource[] = [];
-
-  if (referrerList && referrerList.length > 0) {
-    const categories = new Map<string, number>();
-
-    referrerList.forEach((referrer: ReferrerData) => {
-      const category = categorizeSource(referrer.referrer || referrer._id || 'Direct');
-      const clicks = referrer.clicks || referrer.count || 0;
-      const current = categories.get(category) || 0;
-      categories.set(category, current + clicks);
-    });
-
-    const total = Array.from(categories.values()).reduce((sum, val) => sum + val, 0);
-
-    let colorIndex = 0;
-    categories.forEach((clicks, category) => {
-      trafficSources.push({
-        name: category,
-        value: clicks,
-        percentage: (clicks / total) * 100,
-        color: CHART_COLORS_ARRAY[colorIndex % CHART_COLORS_ARRAY.length] || '#3b82f6',
-      });
-      colorIndex++;
-    });
-
-    // Sort by value
-    trafficSources.sort((a, b) => b.value - a.value);
-  }
+  // The backend already classifies each click (direct, search, social, email, other)
+  const trafficSources: TrafficSource[] = (data?.referrerTypeBreakdown ?? []).map(
+    (source, index) => ({
+      name: source.type.charAt(0).toUpperCase() + source.type.slice(1),
+      value: source.clicks,
+      percentage: source.percentage,
+      color: CHART_COLORS_ARRAY[index % CHART_COLORS_ARRAY.length] || '#3b82f6',
+    })
+  );
 
   const onPieEnter = (_: unknown, index: number) => {
     setActiveIndex(index);
@@ -135,7 +62,9 @@ export default function TrafficSourcesChart({ linkId, dateRange }: TrafficSource
     return (
       <Card>
         <CardContent className="p-6">
-          <p className="text-sm text-red-500">Failed to load traffic sources</p>
+          <p role="alert" className="text-sm text-red-500">
+            {errorWithWait(error, 'Failed to load traffic sources')}
+          </p>
         </CardContent>
       </Card>
     );

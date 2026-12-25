@@ -1,11 +1,11 @@
 import { io, Socket } from 'socket.io-client';
-import { STORAGE_KEYS } from './constants';
+import api from './axios';
+import { API_URL, STORAGE_KEYS } from './constants';
 
 /**
- * WebSocket URL - defaults to API URL without /api path
+ * WebSocket URL: the API's origin (socket.io is served at /socket.io there)
  */
-const WS_URL = process.env.NEXT_PUBLIC_WS_URL ||
-  (process.env.NEXT_PUBLIC_API_URL?.replace('/api', '') || 'http://localhost:5000');
+const WS_URL = process.env.NEXT_PUBLIC_WS_URL || new URL(API_URL).origin;
 
 /**
  * Real-time click event from WebSocket
@@ -53,285 +53,189 @@ export interface WebSocketEventHandlers {
   onConnect?: (state: ConnectionState) => void;
   onDisconnect?: (reason: string) => void;
   onNewClick?: (click: RealtimeClickEvent) => void;
-  onGlobalClick?: (click: RealtimeClickEvent) => void;
   onStatsUpdate?: (stats: StatsUpdateEvent) => void;
   onError?: (error: Error) => void;
   onReconnecting?: (attempt: number) => void;
+  /** A subscribed link now belongs to someone else */
+  onLinkRevoked?: (linkId: string) => void;
 }
 
 /**
  * WebSocket Client Service
  *
- * Manages Socket.io connection for real-time analytics updates
- * Features:
- * - JWT-based authentication
- * - Automatic reconnection
- * - Room-based subscriptions (per-link, user analytics)
- * - Connection state management
+ * One shared Socket.io connection for any number of listeners. Failures are
+ * silent: they are reported to listeners, and reconnection attempts are bounded.
  */
 class WebSocketClient {
   private socket: Socket | null = null;
-  private handlers: WebSocketEventHandlers = {};
-  private reconnectAttempts = 0;
-  private maxReconnectAttempts = 5;
-  private subscribedLinks: Set<string> = new Set();
-  private connectionState: ConnectionState = {
+  private listeners = new Set<WebSocketEventHandlers>();
+  private linkSubscriptions = new Map<string, number>();
+  private userSubscriptions = 0;
+  private retriedAuth = false;
+  private state: ConnectionState = {
     connected: false,
     authenticated: false,
     socketId: null,
     error: null,
   };
 
-  /**
-   * Initialize WebSocket connection
-   * @param handlers - Event handlers for WebSocket events
-   */
-  public connect(handlers: WebSocketEventHandlers = {}): void {
-    this.handlers = handlers;
-
-    // Prevent duplicate connections
-    if (this.socket?.connected) {
-      console.debug('[WebSocket] Already connected');
-      return;
+  /** Registers a listener, connecting if needed. Returns the unsubscribe function. */
+  public connect(handlers: WebSocketEventHandlers = {}): () => void {
+    this.listeners.add(handlers);
+    if (this.socket) {
+      if (this.state.connected) handlers.onConnect?.(this.state);
+    } else {
+      this.open();
     }
 
-    // Get auth token from localStorage
-    const token = typeof window !== 'undefined'
-      ? localStorage.getItem(STORAGE_KEYS.AUTH_TOKEN)
-      : null;
+    return () => {
+      this.listeners.delete(handlers);
+      if (this.listeners.size === 0) this.disconnect();
+    };
+  }
 
-    // Create socket connection
-    this.socket = io(WS_URL, {
-      auth: { token },
+  private open(): void {
+    const socket = io(WS_URL, {
+      // Read on every (re)connection, so that a refreshed token is used
+      auth: (send) => send({ token: localStorage.getItem(STORAGE_KEYS.AUTH_TOKEN) }),
       transports: ['websocket', 'polling'],
-      reconnection: true,
-      reconnectionAttempts: this.maxReconnectAttempts,
+      reconnectionAttempts: 5,
       reconnectionDelay: 1000,
-      reconnectionDelayMax: 5000,
+      reconnectionDelayMax: 10000,
       timeout: 20000,
     });
+    this.socket = socket;
 
-    this.setupEventListeners();
-    console.debug('[WebSocket] Connecting to:', WS_URL);
+    // The server sends this after the handshake, saying whether the token was accepted
+    socket.on('connected', (data: { socketId: string; authenticated: boolean }) => {
+      this.retriedAuth = false;
+      this.setState({ connected: true, error: null, ...data });
+      this.linkSubscriptions.forEach((_, linkId) => socket.emit('subscribe:link', linkId));
+      if (this.userSubscriptions > 0) socket.emit('subscribe:user-analytics');
+    });
+    socket.on('disconnect', (reason: string) => {
+      this.setState({ connected: false, socketId: null });
+      this.listeners.forEach((l) => l.onDisconnect?.(reason));
+    });
+    socket.on('connect_error', (error: Error & { data?: { code?: string } }) => {
+      // The server refuses expired tokens, and Socket.io does not retry a refusal.
+      // The first one is routine: refresh quietly and report only a second.
+      if (error.data?.code === 'UNAUTHORIZED' && !this.retriedAuth) {
+        this.retriedAuth = true;
+        this.reauthenticate(socket);
+        return;
+      }
+      this.fail(error.message);
+    });
+    socket.on('error', (error: { code?: string; message: string; linkId?: string }) =>
+      this.handleServerError(socket, error)
+    );
+    // Reconnection events are emitted by the manager, not the socket
+    socket.io.on('reconnect_attempt', (attempt) => {
+      this.listeners.forEach((l) => l.onReconnecting?.(attempt));
+    });
+    socket.io.on('reconnect_failed', () => this.fail('Live updates are unavailable'));
+
+    socket.on('newClick', (click: RealtimeClickEvent) => {
+      this.listeners.forEach((l) => l.onNewClick?.(click));
+    });
+    socket.on('statsUpdate', (stats: StatsUpdateEvent) => {
+      this.listeners.forEach((l) => l.onStatsUpdate?.(stats));
+    });
+    // `globalClick` is deliberately ignored: it carries every user's clicks
   }
 
-  /**
-   * Setup socket event listeners
-   */
-  private setupEventListeners(): void {
-    if (!this.socket) return;
-
-    // Connection established
-    this.socket.on('connected', (data: { socketId: string; authenticated: boolean }) => {
-      this.connectionState = {
-        connected: true,
-        authenticated: data.authenticated,
-        socketId: data.socketId,
-        error: null,
-      };
-      this.reconnectAttempts = 0;
-
-      console.debug('[WebSocket] Connected:', data);
-      this.handlers.onConnect?.(this.connectionState);
-
-      // Re-subscribe to previously subscribed links
-      this.subscribedLinks.forEach((linkId) => {
-        this.subscribeToLink(linkId);
-      });
-    });
-
-    // Connection event (socket.io built-in)
-    this.socket.on('connect', () => {
-      console.debug('[WebSocket] Socket connected');
-    });
-
-    // Disconnection
-    this.socket.on('disconnect', (reason: string) => {
-      this.connectionState = {
-        ...this.connectionState,
-        connected: false,
-        socketId: null,
-      };
-      console.debug('[WebSocket] Disconnected:', reason);
-      this.handlers.onDisconnect?.(reason);
-    });
-
-    // Reconnection attempt
-    this.socket.on('reconnect_attempt', (attempt: number) => {
-      this.reconnectAttempts = attempt;
-      console.debug('[WebSocket] Reconnecting, attempt:', attempt);
-      this.handlers.onReconnecting?.(attempt);
-    });
-
-    // Reconnection failed
-    this.socket.on('reconnect_failed', () => {
-      this.connectionState.error = 'Failed to reconnect after multiple attempts';
-      console.error('[WebSocket] Reconnection failed');
-      this.handlers.onError?.(new Error('WebSocket reconnection failed'));
-    });
-
-    // New click event (for subscribed links)
-    this.socket.on('newClick', (click: RealtimeClickEvent) => {
-      console.debug('[WebSocket] New click:', click);
-      this.handlers.onNewClick?.(click);
-    });
-
-    // Global click event (for admin/global analytics)
-    this.socket.on('globalClick', (click: RealtimeClickEvent) => {
-      console.debug('[WebSocket] Global click:', click);
-      this.handlers.onGlobalClick?.(click);
-    });
-
-    // Stats update event
-    this.socket.on('statsUpdate', (stats: StatsUpdateEvent) => {
-      console.debug('[WebSocket] Stats update:', stats);
-      this.handlers.onStatsUpdate?.(stats);
-    });
-
-    // Subscription confirmation
-    this.socket.on('subscribed', (data: { linkId: string; roomName: string }) => {
-      console.debug('[WebSocket] Subscribed to:', data);
-    });
-
-    // Error event
-    this.socket.on('error', (error: { message: string }) => {
-      console.error('[WebSocket] Error:', error);
-      this.connectionState.error = error.message;
-      this.handlers.onError?.(new Error(error.message));
-    });
-
-    // Server shutdown notification
-    this.socket.on('serverShutdown', (data: { message: string }) => {
-      console.warn('[WebSocket] Server shutting down:', data.message);
-      this.connectionState.error = 'Server is shutting down';
-    });
-
-    // Pong response for connection health check
-    this.socket.on('pong', (data: { timestamp: number }) => {
-      const latency = Date.now() - data.timestamp;
-      console.debug('[WebSocket] Pong received, latency:', latency, 'ms');
-    });
-  }
-
-  /**
-   * Subscribe to real-time updates for a specific link
-   * @param linkId - Link ID to subscribe to
-   */
-  public subscribeToLink(linkId: string): void {
-    if (!this.socket?.connected) {
-      // Store for later subscription when connected
-      this.subscribedLinks.add(linkId);
-      console.debug('[WebSocket] Link queued for subscription:', linkId);
-      return;
+  private handleServerError(
+    socket: Socket,
+    { code, message, linkId }: { code?: string; message: string; linkId?: string }
+  ): void {
+    switch (code) {
+      case 'TOKEN_EXPIRED':
+        // The server closes the connection next; reconnecting picks up a new token
+        return;
+      case 'SESSION_ENDED':
+        // Calling disconnect also stops Socket.io from reconnecting
+        socket.disconnect();
+        // Let the HTTP client find out and end the session as it normally would
+        this.checkSession();
+        return;
+      case 'LINK_ACCESS_REVOKED':
+        if (linkId) {
+          this.linkSubscriptions.delete(linkId);
+          this.listeners.forEach((l) => l.onLinkRevoked?.(linkId));
+        }
+        return;
+      default:
+        this.fail(message);
     }
-
-    this.subscribedLinks.add(linkId);
-    this.socket.emit('subscribe:link', linkId);
-    console.debug('[WebSocket] Subscribed to link:', linkId);
   }
 
-  /**
-   * Unsubscribe from real-time updates for a specific link
-   * @param linkId - Link ID to unsubscribe from
-   */
-  public unsubscribeFromLink(linkId: string): void {
-    this.subscribedLinks.delete(linkId);
-
-    if (!this.socket?.connected) return;
-
-    this.socket.emit('unsubscribe:link', linkId);
-    console.debug('[WebSocket] Unsubscribed from link:', linkId);
+  private checkSession(): Promise<boolean> {
+    if (!localStorage.getItem(STORAGE_KEYS.AUTH_TOKEN)) return Promise.resolve(false);
+    return api.get('/auth/me').then(
+      () => true,
+      () => false
+    );
   }
 
-  /**
-   * Subscribe to all user's link analytics
-   */
-  public subscribeToUserAnalytics(): void {
-    if (!this.socket?.connected) {
-      console.debug('[WebSocket] Cannot subscribe to user analytics - not connected');
-      return;
-    }
-
-    this.socket.emit('subscribe:user-analytics');
-    console.debug('[WebSocket] Subscribed to user analytics');
+  /** Any authenticated request refreshes an expired token (see lib/axios) */
+  private reauthenticate(socket: Socket): void {
+    void this.checkSession().then((signedIn) => {
+      if (this.socket !== socket) return;
+      if (signedIn) socket.connect();
+      else this.fail('Live updates are unavailable');
+    });
   }
 
-  /**
-   * Send ping for connection health check
-   */
-  public ping(): void {
-    if (!this.socket?.connected) return;
-    this.socket.emit('ping');
+  private setState(patch: Partial<ConnectionState>): void {
+    this.state = { ...this.state, ...patch };
+    if (patch.connected) this.listeners.forEach((l) => l.onConnect?.(this.state));
   }
 
-  /**
-   * Update event handlers
-   * @param handlers - New event handlers
-   */
-  public updateHandlers(handlers: Partial<WebSocketEventHandlers>): void {
-    this.handlers = { ...this.handlers, ...handlers };
+  private fail(message: string): void {
+    this.state = { ...this.state, error: message };
+    this.listeners.forEach((l) => l.onError?.(new Error(message)));
   }
 
-  /**
-   * Get current connection state
-   * @returns Current connection state
-   */
+  /** Returns the unsubscribe function */
+  public subscribeToLink(linkId: string): () => void {
+    const count = this.linkSubscriptions.get(linkId) ?? 0;
+    this.linkSubscriptions.set(linkId, count + 1);
+    if (count === 0 && this.socket?.connected) this.socket.emit('subscribe:link', linkId);
+
+    return () => {
+      // Already dropped because access was revoked
+      if (!this.linkSubscriptions.has(linkId)) return;
+      const remaining = (this.linkSubscriptions.get(linkId) ?? 1) - 1;
+      if (remaining > 0) {
+        this.linkSubscriptions.set(linkId, remaining);
+        return;
+      }
+      this.linkSubscriptions.delete(linkId);
+      if (this.socket?.connected) this.socket.emit('unsubscribe:link', linkId);
+    };
+  }
+
+  /** Clicks on any of the signed-in user's links. The server has no unsubscribe. */
+  public subscribeToUserAnalytics(): () => void {
+    this.userSubscriptions += 1;
+    if (this.socket?.connected) this.socket.emit('subscribe:user-analytics');
+    return () => {
+      this.userSubscriptions -= 1;
+    };
+  }
+
   public getConnectionState(): ConnectionState {
-    return { ...this.connectionState };
+    return { ...this.state };
   }
 
-  /**
-   * Check if connected
-   * @returns True if connected
-   */
-  public isConnected(): boolean {
-    return this.socket?.connected ?? false;
-  }
-
-  /**
-   * Check if authenticated
-   * @returns True if authenticated
-   */
-  public isAuthenticated(): boolean {
-    return this.connectionState.authenticated;
-  }
-
-  /**
-   * Get list of subscribed links
-   * @returns Array of subscribed link IDs
-   */
-  public getSubscribedLinks(): string[] {
-    return Array.from(this.subscribedLinks);
-  }
-
-  /**
-   * Disconnect from WebSocket server
-   */
-  public disconnect(): void {
-    if (this.socket) {
-      this.socket.disconnect();
-      this.socket = null;
-      this.connectionState = {
-        connected: false,
-        authenticated: false,
-        socketId: null,
-        error: null,
-      };
-      this.subscribedLinks.clear();
-      console.debug('[WebSocket] Disconnected');
-    }
-  }
-
-  /**
-   * Reconnect to WebSocket server
-   * Useful after token refresh or manual reconnection
-   */
-  public reconnect(): void {
-    this.disconnect();
-    this.connect(this.handlers);
+  private disconnect(): void {
+    this.socket?.disconnect();
+    this.socket = null;
+    this.retriedAuth = false;
+    this.state = { connected: false, authenticated: false, socketId: null, error: null };
   }
 }
 
 // Export singleton instance
 export const websocketClient = new WebSocketClient();
-export default websocketClient;

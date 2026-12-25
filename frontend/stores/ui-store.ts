@@ -1,14 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 
-interface Toast {
-  id: string;
-  title?: string;
-  description?: string;
-  type: 'success' | 'error' | 'warning' | 'info';
-  duration?: number;
-}
-
 interface Modal {
   id: string;
   isOpen: boolean;
@@ -18,7 +10,6 @@ interface Modal {
 interface UIState {
   theme: 'light' | 'dark' | 'system';
   sidebarCollapsed: boolean;
-  toasts: Toast[];
   modals: Modal[];
   isCommandPaletteOpen: boolean;
 
@@ -27,9 +18,6 @@ interface UIState {
   toggleTheme: () => void;
   setSidebarCollapsed: (collapsed: boolean) => void;
   toggleSidebar: () => void;
-  addToast: (toast: Omit<Toast, 'id'>) => void;
-  removeToast: (id: string) => void;
-  clearToasts: () => void;
   openModal: (id: string, data?: unknown) => void;
   closeModal: (id: string) => void;
   isModalOpen: (id: string) => boolean;
@@ -42,7 +30,6 @@ export const useUIStore = create<UIState>()(
     (set, get) => ({
       theme: 'system',
       sidebarCollapsed: false,
-      toasts: [],
       modals: [],
       isCommandPaletteOpen: false,
 
@@ -79,24 +66,6 @@ export const useUIStore = create<UIState>()(
 
       toggleSidebar: () =>
         set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed })),
-
-      addToast: (toast) =>
-        set((state) => ({
-          toasts: [
-            ...state.toasts,
-            {
-              ...toast,
-              id: Math.random().toString(36).substring(7),
-            },
-          ],
-        })),
-
-      removeToast: (id) =>
-        set((state) => ({
-          toasts: state.toasts.filter((toast) => toast.id !== id),
-        })),
-
-      clearToasts: () => set({ toasts: [] }),
 
       openModal: (id, data) =>
         set((state) => ({

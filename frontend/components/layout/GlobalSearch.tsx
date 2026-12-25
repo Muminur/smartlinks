@@ -11,11 +11,17 @@ import {
   Settings,
   CreditCard,
   User,
+  LifeBuoy,
   Command,
   ArrowRight,
 } from 'lucide-react';
-import { Dialog, DialogContent } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { useUIStore } from '@/stores/ui-store';
+import { useAuthStore } from '@/stores/auth-store';
+import { useAdminQuery } from '@/components/admin/hooks';
+import { ADMIN_NAVIGATION } from '@/components/admin/navigation';
+import { canOpenWith } from '@/components/admin/permissions';
+import { getMe } from '@/lib/api/admin';
 import { cn } from '@/lib/utils';
 
 interface SearchResult {
@@ -24,7 +30,7 @@ interface SearchResult {
   description?: string;
   url: string;
   icon: React.ComponentType<{ className?: string }>;
-  category: 'navigation' | 'links' | 'settings' | 'recent';
+  category: 'navigation' | 'links' | 'settings' | 'recent' | 'admin';
   keywords?: string[];
 }
 
@@ -84,9 +90,18 @@ const navigationItems: SearchResult[] = [
     keywords: ['subscription', 'payment', 'plan', 'upgrade'],
   },
   {
+    id: 'nav-support',
+    title: 'Support',
+    description: 'Open and follow support tickets',
+    url: '/dashboard/support',
+    icon: LifeBuoy,
+    category: 'navigation',
+    keywords: ['help', 'ticket', 'contact'],
+  },
+  {
     id: 'nav-profile',
     title: 'Profile',
-    description: 'Edit your profile information',
+    description: 'View your profile information',
     url: '/dashboard/profile',
     icon: User,
     category: 'navigation',
@@ -106,20 +121,11 @@ const settingsItems: SearchResult[] = [
   {
     id: 'settings-security',
     title: 'Security Settings',
-    description: 'Password and security options',
-    url: '/dashboard/settings/security',
+    description: 'Change your password',
+    url: '/dashboard/settings#security',
     icon: Settings,
     category: 'settings',
-    keywords: ['password', 'auth', '2fa', 'authentication'],
-  },
-  {
-    id: 'settings-api',
-    title: 'API Keys',
-    description: 'Manage API access',
-    url: '/dashboard/settings/api',
-    icon: Settings,
-    category: 'settings',
-    keywords: ['developer', 'integration', 'token'],
+    keywords: ['password', 'auth', 'authentication'],
   },
 ];
 
@@ -130,15 +136,39 @@ export function GlobalSearch() {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [, setRecentSearches] = useState<string[]>([]);
 
+  // The server says who is an admin; the stored role only decides whether to ask
+  const role = useAuthStore((state) => state.user?.role);
+  const adminMe = useAdminQuery(['me'], getMe, {
+    enabled: isCommandPaletteOpen && role === 'admin',
+    retry: false,
+  });
+  const permissions = role === 'admin' ? adminMe.data?.permissions : undefined;
+
   // Combine all searchable items
   const allItems = useMemo(() => {
-    return [...navigationItems, ...settingsItems];
-  }, []);
+    const adminItems: SearchResult[] = permissions
+      ? ADMIN_NAVIGATION.filter(({ href }) => canOpenWith(permissions, href)).map(
+          ({ name, href, icon }) => ({
+            id: `admin-${href}`,
+            title: href === '/admin' ? 'Admin console' : `Admin: ${name}`,
+            url: href,
+            icon,
+            category: 'admin',
+            keywords: ['admin'],
+          })
+        )
+      : [];
+    return [...navigationItems, ...settingsItems, ...adminItems];
+  }, [permissions]);
 
   // Filter results based on query
   const filteredResults = useMemo(() => {
     if (!query.trim()) {
-      return allItems.slice(0, 8); // Show top items when no query
+      // The main pages, and for admins the way into the console
+      return [
+        ...navigationItems,
+        ...allItems.filter((item) => item.url === '/admin'),
+      ];
     }
 
     const lowerQuery = query.toLowerCase();
@@ -230,6 +260,10 @@ export function GlobalSearch() {
   return (
     <Dialog open={isCommandPaletteOpen} onOpenChange={setCommandPaletteOpen}>
       <DialogContent className="max-w-2xl p-0 gap-0">
+        <DialogTitle className="sr-only">Search</DialogTitle>
+        <DialogDescription className="sr-only">
+          Search for pages, settings and actions, then press Enter to open one.
+        </DialogDescription>
         {/* Search Input */}
         <div className="flex items-center border-b border-border px-4">
           <Search className="h-5 w-5 text-muted-foreground" />

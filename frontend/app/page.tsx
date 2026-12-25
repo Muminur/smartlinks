@@ -19,26 +19,8 @@ export const metadata: Metadata = {
   title: 'ShortLinks - Free URL Shortener with Analytics & Custom Domains',
   description: 'Create short, memorable links. Track clicks with real-time analytics. Custom domains, QR codes, and enterprise security. Free to use.',
   keywords: ['url shortener', 'link shortener', 'analytics', 'custom domains', 'qr code', 'link tracking'],
-  openGraph: {
-    title: 'ShortLinks - Free URL Shortener',
-    description: 'Transform long URLs into powerful short links with real-time analytics, custom domains, and enterprise security.',
-    type: 'website',
-    url: 'https://shortlinks.app',
-    images: [
-      {
-        url: '/og-image.png',
-        width: 1200,
-        height: 630,
-        alt: 'ShortLinks - URL Shortener',
-      },
-    ],
-  },
-  twitter: {
-    card: 'summary_large_image',
-    title: 'ShortLinks - Free URL Shortener',
-    description: 'Create short, memorable links. Track clicks with real-time analytics.',
-    images: ['/og-image.png'],
-  },
+  // openGraph/twitter are inherited from the root layout. Declaring them here
+  // would replace them and drop the generated app/opengraph-image.
 };
 
 export default function Home() {

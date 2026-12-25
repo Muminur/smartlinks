@@ -1,9 +1,10 @@
 'use client';
 
 import React from 'react';
-import { useForm } from 'react-hook-form';
+import { format } from 'date-fns';
+import { Controller, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { Loader2, Trash2, Eye, EyeOff, Calendar, Hash, Lock } from 'lucide-react';
+import { Loader2, Trash2, Calendar, Hash } from 'lucide-react';
 import {
   Dialog,
   DialogContent,
@@ -22,13 +23,17 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button, Input, Label, Checkbox } from '@/components/ui';
-import { Badge } from '@/components/ui';
 import {
   updateLinkSchema,
   type UpdateLinkFormData,
 } from '@/lib/validations/link-validations';
 import { useUpdateLink, useDeleteLink } from '@/hooks/useLinks';
-import type { Link } from '@/types';
+import type { Link, UpdateLinkData } from '@/types';
+
+/** Formats an ISO instant for a datetime-local input, in the browser's time zone */
+function toLocalInput(value?: string): string {
+  return value ? format(new Date(value), "yyyy-MM-dd'T'HH:mm") : '';
+}
 
 interface EditLinkModalProps {
   open: boolean;
@@ -43,7 +48,6 @@ export function EditLinkModal({
   link,
   onDeleted,
 }: EditLinkModalProps) {
-  const [showPassword, setShowPassword] = React.useState(false);
   const [showDeleteDialog, setShowDeleteDialog] = React.useState(false);
 
   const updateMutation = useUpdateLink();
@@ -51,8 +55,9 @@ export function EditLinkModal({
 
   const {
     register,
+    control,
     handleSubmit,
-    formState: { errors },
+    formState: { errors, dirtyFields },
     reset,
   } = useForm<UpdateLinkFormData>({
     resolver: zodResolver(updateLinkSchema),
@@ -61,17 +66,30 @@ export function EditLinkModal({
       description: link.description || '',
       tags: link.tags || [],
       isActive: link.isActive,
-      expiresAt: link.expiresAt ? new Date(link.expiresAt).toISOString().slice(0, 16) : '',
+      expiresAt: toLocalInput(link.expiresAt),
       maxClicks: link.maxClicks || undefined,
-      password: '',
     },
   });
 
   const onSubmit = async (data: UpdateLinkFormData) => {
-    // Remove empty fields
-    const cleanData = Object.fromEntries(
-      Object.entries(data).filter(([, v]) => v !== '' && v !== undefined)
-    );
+    const { title, description, expiresAt, maxClicks, tags, isActive } = data;
+    const cleanData: UpdateLinkData = {
+      // Sent even when empty, so that they can be cleared
+      title: title ?? '',
+      description: description ?? '',
+      tags,
+      isActive,
+    };
+
+    // The two limits: left out when untouched, null when emptied
+    if (dirtyFields.expiresAt) {
+      if (expiresAt) cleanData.expiresAt = new Date(expiresAt).toISOString();
+      else if (link.expiresAt) cleanData.expiresAt = null;
+    }
+    if (dirtyFields.maxClicks) {
+      if (maxClicks) cleanData.maxClicks = maxClicks;
+      else if (link.maxClicks) cleanData.maxClicks = null;
+    }
 
     updateMutation.mutate(
       { id: link._id, data: cleanData },
@@ -100,9 +118,8 @@ export function EditLinkModal({
         description: link.description || '',
         tags: link.tags || [],
         isActive: link.isActive,
-        expiresAt: link.expiresAt ? new Date(link.expiresAt).toISOString().slice(0, 16) : '',
+        expiresAt: toLocalInput(link.expiresAt),
         maxClicks: link.maxClicks || undefined,
-        password: '',
       });
     }
   }, [open, link, reset]);
@@ -167,7 +184,19 @@ export function EditLinkModal({
 
             {/* Status Toggle */}
             <div className="flex items-center space-x-2">
-              <Checkbox id="isActive" {...register('isActive')} />
+              <Controller
+                control={control}
+                name="isActive"
+                render={({ field }) => (
+                  <Checkbox
+                    id="isActive"
+                    ref={field.ref}
+                    checked={field.value}
+                    onCheckedChange={(checked) => field.onChange(checked === true)}
+                    onBlur={field.onBlur}
+                  />
+                )}
+              />
               <label
                 htmlFor="isActive"
                 className="text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70"
@@ -218,38 +247,6 @@ export function EditLinkModal({
               )}
             </div>
 
-            {/* Password Protection */}
-            <div className="space-y-2">
-              <Label htmlFor="password" className="flex items-center gap-2">
-                <Lock className="h-4 w-4" />
-                Update Password {link.isPasswordProtected && <Badge variant="outline">Protected</Badge>}
-              </Label>
-              <div className="relative">
-                <Input
-                  id="password"
-                  type={showPassword ? 'text' : 'password'}
-                  placeholder={link.isPasswordProtected ? 'Enter new password' : 'Set password'}
-                  {...register('password')}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-3 top-3"
-                >
-                  {showPassword ? (
-                    <EyeOff className="h-4 w-4 text-muted-foreground" />
-                  ) : (
-                    <Eye className="h-4 w-4 text-muted-foreground" />
-                  )}
-                </button>
-              </div>
-              {errors.password && (
-                <p className="text-sm text-destructive">
-                  {errors.password.message}
-                </p>
-              )}
-            </div>
-
             {/* Form Actions */}
             <div className="flex justify-between gap-3">
               <Button
@@ -287,9 +284,9 @@ export function EditLinkModal({
           <AlertDialogHeader>
             <AlertDialogTitle>Are you absolutely sure?</AlertDialogTitle>
             <AlertDialogDescription>
-              This will permanently delete the link{' '}
-              <code className="rounded bg-muted px-1 py-0.5">{link.slug}</code> and all
-              associated analytics data. This action cannot be undone.
+              The short link{' '}
+              <code className="rounded bg-muted px-1 py-0.5">{link.slug}</code> will be
+              deactivated and stop redirecting. Its analytics are kept.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

@@ -1,286 +1,295 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { motion } from 'framer-motion';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
-  CreditCardIcon,
   SparklesIcon,
   ArrowTrendingUpIcon,
   CalendarDaysIcon,
   ShieldCheckIcon,
   ExclamationTriangleIcon,
   CheckCircleIcon,
+  MinusCircleIcon,
 } from '@heroicons/react/24/outline';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { PlanSelector } from '@/components/billing/PlanSelector';
-import { PaymentForm } from '@/components/billing/PaymentForm';
+import { PaymentForm, useCheckoutRedirect } from '@/components/billing/PaymentForm';
 import { PlanChange } from '@/components/billing/PlanChange';
 import { UsageQuota } from '@/components/billing/UsageQuota';
-import { BillingSettings } from '@/components/billing/BillingSettings';
+import { AutoRenewDialog, BillingSettings } from '@/components/billing/BillingSettings';
 import {
   PaymentNotifications,
   usePaymentNotifications,
+  type BillingNotification,
 } from '@/components/billing/PaymentNotifications';
-import { useToast } from '@/hooks/use-toast';
-import { useAuthStore } from '@/stores/auth-store';
 import { cn } from '@/lib/utils';
 import {
-  getPlans,
-  getCurrentSubscription,
-  getUsageStats,
-  getQuotaWarnings,
+  billingKeys,
   calculateProration,
-  upgradePlan,
-  downgradePlan,
   cancelSubscription,
+  createCheckout,
+  describeBillingError,
+  downgradePlan,
+  formatBillingDate,
+  formatPlanPrice,
+  getCurrentSubscription,
+  getPlans,
+  getQuotaWarnings,
+  getUsageStats,
+  invalidateBilling,
+  listFeatures,
   reactivateSubscription,
+  TIER_ORDER,
   updatePaymentMethod,
+  upgradePlan,
+  type BillingDetails,
+  type PaidTier,
   type Plan,
-  type Subscription,
   type Proration,
+  type Subscription,
 } from '@/lib/api/billing';
 
-export default function SubscriptionPage() {
+const TABS = ['overview', 'plans', 'usage', 'settings'];
+
+/** The plan being bought or changed to, and the dialog that is open for it */
+interface PlanSelection {
+  plan: Plan;
+  step: 'payment' | 'change';
+  proration?: Proration;
+}
+
+/** Links to this page may ask for a tab (`?tab=`) or a plan change (`?action=&tier=`) */
+function readRequest(params: URLSearchParams): {
+  tab: string;
+  notifications: BillingNotification[];
+} {
+  const action = params.get('action');
+  if (action === 'upgrade' || action === 'downgrade') {
+    const tier = TIER_ORDER.find((name) => name === params.get('tier'));
+    const message = tier
+      ? `Choose the ${tier} plan below to continue.`
+      : 'Choose a plan below to continue.';
+    return {
+      tab: 'plans',
+      notifications: [{ id: 'requested-action', type: 'info', title: 'Select a plan', message }],
+    };
+  }
+  const tab = params.get('tab');
+  return { tab: tab && TABS.includes(tab) ? tab : 'overview', notifications: [] };
+}
+
+function renewalText(subscription: Subscription): string {
+  const endDate = formatBillingDate(subscription.endDate);
+  if (subscription.currentPlan === 'free') return 'No renewal date';
+  if (subscription.isTrial) return endDate ? `Trial ends on ${endDate}` : 'Trial';
+  if (subscription.autoRenew) return endDate ? `Auto-renews on ${endDate}` : 'Auto-renews';
+  const verb = subscription.isActive ? 'Ends' : 'Ended';
+  return endDate ? `${verb} on ${endDate}` : 'Does not renew';
+}
+
+function LoadError({ what, onRetry }: { what: string; onRetry: () => void }) {
+  return (
+    <div role="alert" className="space-y-3 py-8 text-center text-muted-foreground">
+      <p>Unable to load {what}</p>
+      <Button variant="outline" size="sm" onClick={onRetry}>
+        Try again
+      </Button>
+    </div>
+  );
+}
+
+function SubscriptionContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const queryClient = useQueryClient();
-  const { toast } = useToast();
-  const { user } = useAuthStore();
-  const {
-    notifications,
-    dismissNotification,
-    notifyPaymentSuccess,
-    notifyPaymentFailed,
-  } = usePaymentNotifications();
+  const { isRedirecting, redirect } = useCheckoutRedirect();
 
-  const [selectedPlan, setSelectedPlan] = useState<Plan | null>(null);
-  const [proration, setProration] = useState<Proration | null>(null);
-  const [showPaymentForm, setShowPaymentForm] = useState(false);
-  const [showPlanChange, setShowPlanChange] = useState(false);
-  const [paymentError, setPaymentError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState('overview');
+  const [request] = useState(() => readRequest(new URLSearchParams(searchParams)));
+  const { notifications, notify, dismissNotification } = usePaymentNotifications(
+    request.notifications
+  );
+  const [activeTab, setActiveTab] = useState(request.tab);
+  const [selection, setSelection] = useState<PlanSelection | null>(null);
+  const [isReactivating, setIsReactivating] = useState(false);
+  const [isGatewayUnavailable, setIsGatewayUnavailable] = useState(false);
 
-  // Handle URL parameters for upgrade/downgrade actions
+  // The parameters were read into state above; a reload must not repeat them
+  const hasParams = searchParams.toString() !== '';
   useEffect(() => {
-    const action = searchParams.get('action');
-    const tier = searchParams.get('tier');
+    if (hasParams) router.replace('/dashboard/subscription', { scroll: false });
+  }, [hasParams, router]);
 
-    if (action && tier) {
-      // Clear URL params
-      router.replace('/dashboard/subscription');
-
-      // Handle action
-      if (action === 'upgrade') {
-        toast({
-          title: 'Select a Plan',
-          description: `Choose ${tier} plan to proceed with upgrade.`,
-        });
-        setActiveTab('plans');
-      } else if (action === 'downgrade') {
-        toast({
-          title: 'Downgrade Request',
-          description: 'Review the downgrade options below.',
-        });
-        setActiveTab('plans');
-      }
-    }
-  }, [searchParams, router, toast]);
-
-  // Fetch subscription data
-  const {
-    data: subscription,
-    isLoading: isLoadingSubscription,
-    refetch: refetchSubscription,
-  } = useQuery({
-    queryKey: ['current-subscription'],
+  const subscriptionQuery = useQuery({
+    queryKey: billingKeys.subscription,
     queryFn: getCurrentSubscription,
     staleTime: 1000 * 60 * 2,
   });
-
-  // Fetch plans
-  const { data: plans, isLoading: isLoadingPlans } = useQuery({
-    queryKey: ['subscription-plans'],
+  const plansQuery = useQuery({
+    queryKey: billingKeys.plans,
     queryFn: getPlans,
     staleTime: 1000 * 60 * 10,
   });
-
-  // Fetch usage stats
-  const { data: usage } = useQuery({
-    queryKey: ['usage-stats'],
+  const usageQuery = useQuery({
+    queryKey: billingKeys.usage,
     queryFn: getUsageStats,
     staleTime: 1000 * 60 * 2,
   });
-
-  // Fetch quota warnings
   const { data: quotaData } = useQuery({
-    queryKey: ['quota-warnings'],
+    queryKey: billingKeys.warnings,
     queryFn: getQuotaWarnings,
     staleTime: 1000 * 60 * 2,
   });
 
-  // Upgrade mutation
-  const upgradeMutation = useMutation({
-    mutationFn: (data: { targetTier: string; transactionId?: string }) =>
-      upgradePlan(data),
-    onSuccess: (result) => {
-      notifyPaymentSuccess(selectedPlan?.price || 0, selectedPlan?.name || '');
-      queryClient.invalidateQueries({ queryKey: ['current-subscription'] });
-      queryClient.invalidateQueries({ queryKey: ['user-analytics'] });
-      setShowPaymentForm(false);
-      setShowPlanChange(false);
-      setSelectedPlan(null);
-      toast({
-        title: 'Upgrade Successful',
-        description: result.message,
-      });
-    },
-    onError: (error: Error) => {
-      setPaymentError(error.message);
-      notifyPaymentFailed(error.message, () => {
-        setPaymentError(null);
-      });
-    },
-  });
+  const subscription = subscriptionQuery.data;
+  const plans = plansQuery.data;
+  const usage = usageQuery.data;
 
-  // Downgrade mutation
-  const downgradeMutation = useMutation({
-    mutationFn: (targetTier: string) => downgradePlan(targetTier),
-    onSuccess: (result) => {
-      queryClient.invalidateQueries({ queryKey: ['current-subscription'] });
-      setShowPlanChange(false);
-      setSelectedPlan(null);
-      toast({
-        title: 'Downgrade Scheduled',
-        description: result.message,
-      });
-    },
-    onError: (error: Error) => {
-      toast({
-        title: 'Downgrade Failed',
-        description: error.message,
-        variant: 'destructive',
-      });
-    },
-  });
-
-  // Cancel subscription mutation
-  const cancelMutation = useMutation({
-    mutationFn: (reason: string) => cancelSubscription({ reason }),
-    onSuccess: (result) => {
-      queryClient.invalidateQueries({ queryKey: ['current-subscription'] });
-      toast({
-        title: 'Subscription Cancelled',
-        description: result.message,
-      });
-    },
-    onError: (error: Error) => {
-      toast({
-        title: 'Cancellation Failed',
-        description: error.message,
-        variant: 'destructive',
-      });
-    },
-  });
-
-  // Reactivate mutation
-  const reactivateMutation = useMutation({
-    mutationFn: reactivateSubscription,
-    onSuccess: (result) => {
-      queryClient.invalidateQueries({ queryKey: ['current-subscription'] });
-      toast({
-        title: 'Subscription Reactivated',
-        description: result.message,
-      });
-    },
-    onError: (error: Error) => {
-      toast({
-        title: 'Reactivation Failed',
-        description: error.message,
-        variant: 'destructive',
-      });
-    },
-  });
-
-  // Handle plan selection
-  const handleSelectPlan = async (plan: Plan) => {
-    if (plan.tier === subscription?.currentPlan) return;
-
-    setSelectedPlan(plan);
-    setPaymentError(null);
-
-    const tierOrder = ['free', 'pro', 'business', 'enterprise'];
-    const currentIndex = tierOrder.indexOf(subscription?.currentPlan || 'free');
-    const targetIndex = tierOrder.indexOf(plan.tier);
-
-    if (targetIndex > currentIndex) {
-      // Upgrade - calculate proration
-      try {
-        const prorationData = await calculateProration(plan.tier);
-        setProration(prorationData);
-        if (plan.price > 0) {
-          setShowPaymentForm(true);
-        } else {
-          setShowPlanChange(true);
-        }
-      } catch {
-        setShowPlanChange(true);
+  // The open dialog shows the error itself; the page keeps the lasting 503 notice.
+  // Never retried automatically: these calls create payments or change the plan.
+  const mutationDefaults = {
+    retry: false,
+    onError: (error: unknown) => {
+      if (describeBillingError(error).kind === 'gateway-unavailable') {
+        setIsGatewayUnavailable(true);
       }
-    } else {
-      // Downgrade
-      setShowPlanChange(true);
+    },
+  };
+
+  const announce = (title: string, message: string) => {
+    notify({ type: 'success', title, message });
+    return invalidateBilling(queryClient);
+  };
+
+  const checkoutMutation = useMutation({
+    ...mutationDefaults,
+    mutationFn: async ({ plan, details }: { plan: Plan; details?: BillingDetails }) => {
+      const checkout = await createCheckout({
+        planId: plan._id,
+        billingDetails: details,
+        cancelUrl: `${window.location.origin}/dashboard/billing?payment=cancelled`,
+      });
+      redirect(checkout.checkoutUrl);
+    },
+    // A pending payment now exists
+    onSuccess: () => invalidateBilling(queryClient),
+  });
+
+  const upgradeMutation = useMutation({
+    ...mutationDefaults,
+    mutationFn: async (targetTier: PaidTier) => {
+      const result = await upgradePlan({ targetTier });
+      // Nothing is paid or upgraded yet: the user has to pay at the gateway first
+      if (result.requiresPayment) redirect(result.checkoutUrl);
+      return result;
+    },
+    onSuccess: (result) => {
+      if (result.requiresPayment) return invalidateBilling(queryClient);
+      setSelection(null);
+      return announce('Upgrade successful', result.message);
+    },
+  });
+
+  const downgradeMutation = useMutation({
+    ...mutationDefaults,
+    mutationFn: downgradePlan,
+    onSuccess: (result) => {
+      setSelection(null);
+      return announce('Downgrade scheduled', result.message);
+    },
+  });
+
+  const cancelMutation = useMutation({
+    ...mutationDefaults,
+    mutationFn: (reason: string) =>
+      cancelSubscription({ immediate: false, ...(reason && { reason }) }),
+    onSuccess: (result) => announce('Subscription cancelled', result.message),
+  });
+
+  const reactivateMutation = useMutation({
+    ...mutationDefaults,
+    mutationFn: reactivateSubscription,
+    onSuccess: (result) => announce('Subscription reactivated', result.message),
+  });
+
+  const paymentMethodMutation = useMutation({
+    ...mutationDefaults,
+    mutationFn: updatePaymentMethod,
+    onSuccess: () => invalidateBilling(queryClient),
+  });
+
+  const prorationMutation = useMutation({ mutationFn: calculateProration, retry: false });
+
+  // Nothing is credited for a trial or a lapsed plan, so any paid plan is a new purchase
+  const canBuyCurrentPlan = Boolean(
+    subscription && (subscription.isTrial || !subscription.isActive)
+  );
+
+  const handleSelectPlan = async (plan: Plan) => {
+    if (!subscription) return;
+    const tier = plan.tier;
+    checkoutMutation.reset();
+    upgradeMutation.reset();
+    downgradeMutation.reset();
+
+    const isUpgrade = TIER_ORDER.indexOf(tier) > TIER_ORDER.indexOf(subscription.currentPlan);
+    if (tier === 'free' || !(isUpgrade || canBuyCurrentPlan)) {
+      setSelection({ plan, step: 'change' });
+      return;
+    }
+    try {
+      const proration = await prorationMutation.mutateAsync(tier);
+      setSelection({ plan, proration, step: 'payment' });
+    } catch {
+      // Continue without a preview; the payment page shows the amount
+      setSelection({ plan, step: isUpgrade ? 'change' : 'payment' });
     }
   };
 
-  // Handle payment submission
-  const handlePaymentSubmit = async (data: {
-    cardholderName: string;
-    cardNumber: string;
-    expiryMonth: string;
-    expiryYear: string;
-    cvv: string;
-    billingAddress: {
-      line1: string;
-      line2?: string;
-      city: string;
-      state: string;
-      postalCode: string;
-      country: string;
-    };
-    email: string;
-  }) => {
-    if (!selectedPlan) return;
+  const closeSelection = () => setSelection(null);
+  const isChangingPlan =
+    checkoutMutation.isPending ||
+    upgradeMutation.isPending ||
+    downgradeMutation.isPending ||
+    isRedirecting;
 
-    // In production, you would tokenize the card with the payment gateway
-    // For now, we just pass the tier and let the backend handle it
-    await upgradeMutation.mutateAsync({
-      targetTier: selectedPlan.tier,
-    });
-  };
+  const selectionError =
+    checkoutMutation.error ?? upgradeMutation.error ?? downgradeMutation.error;
+  const errorText = selectionError ? describeBillingError(selectionError).message : undefined;
 
-  const formatDate = (dateString?: string) => {
-    if (!dateString) return 'N/A';
-    return new Date(dateString).toLocaleDateString('en-US', {
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric',
-    });
-  };
+  const currentPlanTier = subscription?.currentPlan ?? 'free';
+  const canReactivate =
+    subscription !== undefined &&
+    currentPlanTier !== 'free' &&
+    subscription.isActive &&
+    !subscription.autoRenew &&
+    !subscription.isTrial;
+  const endDate = formatBillingDate(subscription?.endDate);
+  const trialEndDate = formatBillingDate(subscription?.trialEndsAt);
 
-  const currentPlanTier = subscription?.currentPlan || 'free';
+  const gatewayNotice = describeBillingError({ status: 503 });
 
   return (
     <div className="space-y-8">
       {/* Notifications */}
-      <PaymentNotifications
-        notifications={notifications}
-        onDismiss={dismissNotification}
-      />
+      {isGatewayUnavailable && (
+        <PaymentNotifications
+          notifications={[
+            {
+              id: 'gateway-unavailable',
+              type: 'warning',
+              title: gatewayNotice.title,
+              message: gatewayNotice.message,
+            },
+          ]}
+        />
+      )}
+      <PaymentNotifications notifications={notifications} onDismiss={dismissNotification} />
 
       {/* Header */}
       <div>
@@ -304,18 +313,12 @@ export default function SubscriptionPage() {
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
-                <SparklesIcon className="h-5 w-5 text-primary" />
+                <SparklesIcon className="h-5 w-5 text-primary" aria-hidden="true" />
                 Current Plan
               </CardTitle>
             </CardHeader>
             <CardContent>
-              {isLoadingSubscription ? (
-                <div className="space-y-3">
-                  <Skeleton className="h-10 w-40" />
-                  <Skeleton className="h-4 w-64" />
-                  <Skeleton className="h-4 w-48" />
-                </div>
-              ) : subscription ? (
+              {subscription ? (
                 <div className="space-y-6">
                   <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
                     <div>
@@ -323,39 +326,26 @@ export default function SubscriptionPage() {
                         <h2 className="text-3xl font-bold text-foreground capitalize">
                           {subscription.planDetails?.name || currentPlanTier}
                         </h2>
-                        {subscription.isTrial && (
-                          <Badge className="bg-purple-500">Trial</Badge>
-                        )}
-                        <Badge
-                          className={cn(
-                            subscription.isActive
-                              ? 'bg-green-500'
-                              : 'bg-gray-500'
-                          )}
-                        >
+                        {subscription.isTrial && <Badge className="bg-purple-500">Trial</Badge>}
+                        <Badge className={subscription.isActive ? 'bg-green-500' : 'bg-gray-500'}>
                           {subscription.isActive ? 'Active' : 'Inactive'}
                         </Badge>
                       </div>
                       <p className="text-muted-foreground">
-                        {subscription.planDetails?.price !== undefined && (
+                        {subscription.planDetails && (
                           <>
                             <span className="text-foreground font-semibold">
-                              ${subscription.planDetails.price}/month
+                              {formatPlanPrice(subscription.planDetails)}
                             </span>
                             {' - '}
                           </>
                         )}
-                        {subscription.autoRenew ? 'Auto-renews' : 'Ends'} on{' '}
-                        {formatDate(subscription.endDate)}
+                        {renewalText(subscription)}
                       </p>
                     </div>
                     <div className="flex gap-3">
-                      {subscription.cancelledAt && subscription.isActive && (
-                        <Button
-                          variant="outline"
-                          onClick={() => reactivateMutation.mutate()}
-                          isLoading={reactivateMutation.isPending}
-                        >
+                      {canReactivate && (
+                        <Button variant="outline" onClick={() => setIsReactivating(true)}>
                           Reactivate
                         </Button>
                       )}
@@ -366,42 +356,57 @@ export default function SubscriptionPage() {
                   </div>
 
                   {/* Trial Warning */}
-                  {subscription.isTrial && subscription.trialEndsAt && (
+                  {subscription.isTrial && trialEndDate && (
                     <motion.div
                       initial={{ opacity: 0, y: 10 }}
                       animate={{ opacity: 1, y: 0 }}
                       className="rounded-lg border border-purple-200 bg-purple-50 p-4 dark:border-purple-800 dark:bg-purple-950"
                     >
                       <div className="flex items-start gap-3">
-                        <CalendarDaysIcon className="h-5 w-5 text-purple-600 dark:text-purple-400 flex-shrink-0" />
+                        <CalendarDaysIcon
+                          className="h-5 w-5 text-purple-600 dark:text-purple-400 flex-shrink-0"
+                          aria-hidden="true"
+                        />
                         <div>
                           <p className="font-medium text-purple-800 dark:text-purple-200">
                             Trial Period
                           </p>
                           <p className="text-sm text-purple-700 dark:text-purple-300">
-                            Your trial ends on {formatDate(subscription.trialEndsAt)}.
-                            Upgrade now to keep all your features.
+                            Your trial ends on {trialEndDate}. Subscribe now to keep all your
+                            features.
                           </p>
                         </div>
                       </div>
                     </motion.div>
                   )}
 
-                  {/* Cancellation Warning */}
-                  {subscription.cancelledAt && subscription.isActive && (
+                  {/* Cancellation or scheduled downgrade */}
+                  {canReactivate && (
                     <motion.div
                       initial={{ opacity: 0, y: 10 }}
                       animate={{ opacity: 1, y: 0 }}
                       className="rounded-lg border border-yellow-200 bg-yellow-50 p-4 dark:border-yellow-800 dark:bg-yellow-950"
                     >
                       <div className="flex items-start gap-3">
-                        <ExclamationTriangleIcon className="h-5 w-5 text-yellow-600 dark:text-yellow-400 flex-shrink-0" />
+                        <ExclamationTriangleIcon
+                          className="h-5 w-5 text-yellow-600 dark:text-yellow-400 flex-shrink-0"
+                          aria-hidden="true"
+                        />
                         <div>
                           <p className="font-medium text-yellow-800 dark:text-yellow-200">
-                            Subscription Cancelled
+                            {subscription.cancelledAt
+                              ? 'Subscription Cancelled'
+                              : subscription.scheduledPlan
+                                ? 'Downgrade Scheduled'
+                                : 'Auto-renew Is Off'}
                           </p>
                           <p className="text-sm text-yellow-700 dark:text-yellow-300">
-                            Your subscription will end on {formatDate(subscription.endDate)}.
+                            Your current plan ends{' '}
+                            {endDate ? `on ${endDate}` : 'at the end of the current period'}.{' '}
+                            {!subscription.cancelledAt &&
+                              subscription.scheduledPlan &&
+                              subscription.scheduledPlan !== 'free' &&
+                              `You can then subscribe to the ${subscription.scheduledPlan} plan. `}
                             You can reactivate anytime before then.
                           </p>
                         </div>
@@ -419,9 +424,16 @@ export default function SubscriptionPage() {
                     />
                   )}
                 </div>
+              ) : subscriptionQuery.isError ? (
+                <LoadError
+                  what="subscription information"
+                  onRetry={() => subscriptionQuery.refetch()}
+                />
               ) : (
-                <div className="text-center py-8 text-muted-foreground">
-                  <p>Unable to load subscription information</p>
+                <div className="space-y-3">
+                  <Skeleton className="h-10 w-40" />
+                  <Skeleton className="h-4 w-64" />
+                  <Skeleton className="h-4 w-48" />
                 </div>
               )}
             </CardContent>
@@ -432,52 +444,37 @@ export default function SubscriptionPage() {
             <Card>
               <CardHeader>
                 <CardTitle className="flex items-center gap-2">
-                  <ShieldCheckIcon className="h-5 w-5 text-primary" />
+                  <ShieldCheckIcon className="h-5 w-5 text-primary" aria-hidden="true" />
                   Plan Features
                 </CardTitle>
               </CardHeader>
               <CardContent>
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  {Object.entries(subscription.planDetails.features).map(([key, value]) => {
-                    const isEnabled = typeof value === 'boolean' ? value : true;
-                    const displayValue =
-                      typeof value === 'number'
-                        ? value === -1
-                          ? 'Unlimited'
-                          : value.toLocaleString()
-                        : typeof value === 'boolean'
-                        ? value
-                          ? 'Included'
-                          : 'Not included'
-                        : value;
-
-                    return (
-                      <div
-                        key={key}
-                        className={cn(
-                          'flex items-center gap-3 rounded-lg border p-3',
-                          isEnabled
-                            ? 'border-green-200 bg-green-50 dark:border-green-800 dark:bg-green-950'
-                            : 'border-gray-200 bg-gray-50 dark:border-gray-800 dark:bg-gray-950'
-                        )}
-                      >
-                        <CheckCircleIcon
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {listFeatures(subscription.planDetails.features).map(
+                    ({ key, label, value, included }) => {
+                      const Icon = included ? CheckCircleIcon : MinusCircleIcon;
+                      return (
+                        <div
+                          key={key}
                           className={cn(
-                            'h-5 w-5',
-                            isEnabled
-                              ? 'text-green-500'
-                              : 'text-gray-400'
+                            'flex items-center gap-3 rounded-lg border p-3',
+                            included
+                              ? 'border-green-200 bg-green-50 dark:border-green-800 dark:bg-green-950'
+                              : 'border-gray-200 bg-gray-50 dark:border-gray-800 dark:bg-gray-950'
                           )}
-                        />
-                        <div>
-                          <p className="text-sm font-medium text-foreground capitalize">
-                            {key.replace(/([A-Z])/g, ' $1').trim()}
-                          </p>
-                          <p className="text-xs text-muted-foreground">{displayValue}</p>
+                        >
+                          <Icon
+                            className={cn('h-5 w-5', included ? 'text-green-500' : 'text-gray-400')}
+                            aria-hidden="true"
+                          />
+                          <div>
+                            <p className="text-sm font-medium text-foreground">{label}</p>
+                            <p className="text-xs text-muted-foreground">{value}</p>
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    }
+                  )}
                 </div>
               </CardContent>
             </Card>
@@ -486,22 +483,23 @@ export default function SubscriptionPage() {
 
         {/* Plans Tab */}
         <TabsContent value="plans" className="mt-6">
-          {isLoadingPlans ? (
-            <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-4">
-              {[1, 2, 3, 4].map((i) => (
-                <Skeleton key={i} className="h-96" />
-              ))}
-            </div>
-          ) : plans ? (
+          {plans && subscription ? (
             <PlanSelector
               plans={plans}
               currentPlanTier={currentPlanTier}
+              canBuyCurrentPlan={canBuyCurrentPlan}
               onSelectPlan={handleSelectPlan}
-              isLoading={upgradeMutation.isPending || downgradeMutation.isPending}
+              isLoading={prorationMutation.isPending || isChangingPlan}
             />
+          ) : plansQuery.isError ? (
+            <LoadError what="plans" onRetry={() => plansQuery.refetch()} />
+          ) : subscriptionQuery.isError ? (
+            <LoadError what="your current plan" onRetry={() => subscriptionQuery.refetch()} />
           ) : (
-            <div className="text-center py-12 text-muted-foreground">
-              <p>Unable to load plans</p>
+            <div className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-4">
+              {[1, 2, 3, 4].map((i) => (
+                <Skeleton key={i} className="h-96" />
+              ))}
             </div>
           )}
         </TabsContent>
@@ -514,10 +512,15 @@ export default function SubscriptionPage() {
               warnings={quotaData?.warnings}
               onUpgrade={() => setActiveTab('plans')}
             />
+          ) : usageQuery.isError ? (
+            <LoadError what="usage statistics" onRetry={() => usageQuery.refetch()} />
           ) : (
             <Card>
               <CardContent className="py-12 text-center text-muted-foreground">
-                <ArrowTrendingUpIcon className="h-12 w-12 mx-auto mb-4 opacity-50" />
+                <ArrowTrendingUpIcon
+                  className="h-12 w-12 mx-auto mb-4 opacity-50"
+                  aria-hidden="true"
+                />
                 <p>Usage statistics will appear here</p>
               </CardContent>
             </Card>
@@ -526,79 +529,69 @@ export default function SubscriptionPage() {
 
         {/* Settings Tab */}
         <TabsContent value="settings" className="mt-6">
-          {subscription && (
+          {subscription ? (
             <BillingSettings
               subscription={subscription}
-              onUpdatePaymentMethod={async (data) => {
-                await updatePaymentMethod({
-                  type: 'card',
-                  cardNumber: data.cardNumber,
-                  expiryMonth: data.expiryMonth,
-                  expiryYear: data.expiryYear,
-                  cardholderName: data.cardholderName,
-                });
-              }}
-              onCancelSubscription={async (reason) => {
-                await cancelMutation.mutateAsync(reason);
-              }}
-              onToggleAutoRenew={async (enabled) => {
-                // This would call an API to update auto-renew
-                toast({
-                  title: enabled ? 'Auto-renew enabled' : 'Auto-renew disabled',
-                  description: enabled
-                    ? 'Your subscription will automatically renew.'
-                    : 'Your subscription will not auto-renew.',
-                });
-              }}
+              onUpdatePaymentMethod={paymentMethodMutation.mutateAsync}
+              onCancelSubscription={cancelMutation.mutateAsync}
+              onToggleAutoRenew={(enabled) =>
+                enabled ? reactivateMutation.mutateAsync() : cancelMutation.mutateAsync('')
+              }
             />
+          ) : subscriptionQuery.isError ? (
+            <LoadError
+              what="billing settings"
+              onRetry={() => subscriptionQuery.refetch()}
+            />
+          ) : (
+            <Skeleton className="h-64" />
           )}
         </TabsContent>
       </Tabs>
 
-      {/* Payment Form Modal */}
-      {showPaymentForm && selectedPlan && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4">
-          <motion.div
-            initial={{ opacity: 0, scale: 0.95 }}
-            animate={{ opacity: 1, scale: 1 }}
-            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto"
-          >
-            <PaymentForm
-              plan={selectedPlan}
-              proration={proration ? { creditAmount: proration.creditAmount, totalDue: proration.totalDue } : undefined}
-              onSubmit={handlePaymentSubmit}
-              onCancel={() => {
-                setShowPaymentForm(false);
-                setSelectedPlan(null);
-                setPaymentError(null);
-              }}
-              isLoading={upgradeMutation.isPending}
-              error={paymentError || undefined}
-            />
-          </motion.div>
-        </div>
+      {selection?.step === 'payment' && (
+        <PaymentForm
+          plan={selection.plan}
+          proration={selection.proration}
+          onSubmit={(details) => checkoutMutation.mutate({ plan: selection.plan, details })}
+          onCancel={closeSelection}
+          isLoading={isChangingPlan}
+          error={errorText}
+        />
       )}
 
-      {/* Plan Change Modal */}
-      {showPlanChange && selectedPlan && subscription && (
+      {selection?.step === 'change' && subscription && (
         <PlanChange
           currentSubscription={subscription}
-          targetPlan={selectedPlan}
-          proration={proration || undefined}
-          onUpgrade={async () => {
-            await upgradeMutation.mutateAsync({ targetTier: selectedPlan.tier });
+          targetPlan={selection.plan}
+          proration={selection.proration}
+          onUpgrade={() => {
+            const { tier } = selection.plan;
+            if (tier !== 'free') upgradeMutation.mutate(tier);
           }}
-          onDowngrade={async () => {
-            await downgradeMutation.mutateAsync(selectedPlan.tier);
-          }}
-          onClose={() => {
-            setShowPlanChange(false);
-            setSelectedPlan(null);
-          }}
-          isLoading={upgradeMutation.isPending || downgradeMutation.isPending}
-          error={paymentError || undefined}
+          onDowngrade={() => downgradeMutation.mutate(selection.plan.tier)}
+          onClose={closeSelection}
+          isLoading={isChangingPlan}
+          error={errorText}
+        />
+      )}
+
+      {isReactivating && subscription && (
+        <AutoRenewDialog
+          mode="enable"
+          subscription={subscription}
+          onConfirm={() => reactivateMutation.mutateAsync()}
+          onClose={() => setIsReactivating(false)}
         />
       )}
     </div>
+  );
+}
+
+export default function SubscriptionPage() {
+  return (
+    <Suspense fallback={<Skeleton className="h-96" />}>
+      <SubscriptionContent />
+    </Suspense>
   );
 }

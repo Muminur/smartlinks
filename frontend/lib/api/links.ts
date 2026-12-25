@@ -1,4 +1,5 @@
 import api from '../axios';
+import { downloadFile, type DownloadResult } from '../download';
 import type {
   Link,
   CreateLinkData,
@@ -7,12 +8,31 @@ import type {
   PaginatedResponse,
   BackendPaginatedResponse,
   ApiResponse,
+  BatchResult,
 } from '@/types';
 import { debounceAsync } from '@/lib/utils/debounce';
 
 /**
  * Links API Client
  */
+
+/** Maps UI filters onto the query accepted by GET /links */
+function toListQuery({
+  status,
+  sortOrder,
+  tags,
+  search,
+  ...rest
+}: LinkFilters & { page?: number; limit?: number }) {
+  return {
+    ...rest,
+    search: search || undefined,
+    order: sortOrder,
+    // Comma separated: the backend's query parser does not read `tags[]`
+    tags: tags?.length ? tags.join(',') : undefined,
+    isActive: status === 'active' ? true : status === 'disabled' ? false : undefined,
+  };
+}
 
 /**
  * Get all links with pagination and filters
@@ -23,7 +43,7 @@ export async function getLinks(
 ): Promise<PaginatedResponse<Link>> {
   const response = await api.get<ApiResponse<BackendPaginatedResponse<Link>>>(
     '/links',
-    { params }
+    { params: params && toListQuery(params) }
   );
 
   // Handle case where API returns success: false or data is missing
@@ -58,21 +78,15 @@ export async function getLinkById(id: string): Promise<Link> {
 }
 
 /**
- * Get a single link by slug
- */
-export async function getLinkBySlug(slug: string): Promise<Link> {
-  const response = await api.get<ApiResponse<Link>>(`/links/slug/${slug}`);
-  return response.data.data!;
-}
-
-/**
  * Create a new shortened link
  */
 export async function createLink(data: CreateLinkData): Promise<Link> {
-  const response = await api.post<ApiResponse<{ link: Link }>>(
-    '/links/shorten',
-    data
-  );
+  const response = await api.post<ApiResponse<{ link: Link }>>('/links/shorten', {
+    ...data,
+    customSlug: data.customSlug?.toLowerCase(),
+    // Send an instant: the server must not guess the browser's time zone
+    expiresAt: data.expiresAt ? new Date(data.expiresAt).toISOString() : undefined,
+  });
   return response.data.data!.link;
 }
 
@@ -185,76 +199,116 @@ export async function getLinkAnalytics(linkId: string): Promise<{
   totalClicks: number;
   uniqueVisitors: number;
   clicksByDate: { date: string; clicks: number }[];
-  topCountries: { country: string; count: number }[];
-  topDevices: { device: string; count: number }[];
-  topBrowsers: { browser: string; count: number }[];
-  topReferrers: { referrer: string; count: number }[];
+  topCountries: { country: string; countryCode: string; clicks: number; percentage: number }[];
+  topDevices: { device: string; clicks: number; percentage: number }[];
+  topBrowsers: { browser: string; clicks: number; percentage: number }[];
+  topReferrers: { referrer: string; type: string; clicks: number; percentage: number }[];
 }> {
-  const response = await api.get<
-    ApiResponse<{
-      totalClicks: number;
-      uniqueVisitors: number;
-      clicksByDate: { date: string; clicks: number }[];
-      topCountries: { country: string; count: number }[];
-      topDevices: { device: string; count: number }[];
-      topBrowsers: { browser: string; count: number }[];
-      topReferrers: { referrer: string; count: number }[];
-    }>
-  >(`/analytics/link/${linkId}/summary`);
-  return response.data.data!;
+  const response = await api.get(`/analytics/link/${linkId}/summary`);
+  return response.data.data;
 }
 
-/**
- * Export links to CSV or JSON
- */
+/** The backend's per-request limit for list pages and batch operations */
+const MAX_PAGE = 100;
+
+export const EXPORT_FIELDS = [
+  'slug',
+  'shortUrl',
+  'originalUrl',
+  'title',
+  'description',
+  'tags',
+  'clicks',
+  'isActive',
+  'expiresAt',
+  'maxClicks',
+  'createdAt',
+  'updatedAt',
+] as const;
+
+/** Links as a CSV or JSON file: all of them, or up to 100 chosen ones */
 export async function exportLinks(
   format: 'csv' | 'json',
-  params?: {
-    fields?: string[];
-    startDate?: string;
-    endDate?: string;
+  { fields, linkIds }: { fields?: string[]; linkIds?: string[] } = {}
+): Promise<DownloadResult> {
+  if (linkIds && linkIds.length > MAX_PAGE) {
+    throw new Error(`Select at most ${MAX_PAGE} links, or export all of them`);
   }
-): Promise<Blob> {
-  const response = await api.get('/links/export', {
-    params: { format, ...params },
-    responseType: 'blob',
-  });
-  return response.data;
+  return downloadFile(
+    '/batch/links/export',
+    { format, linkIds: linkIds?.join(','), fields: fields?.join(',') },
+    `links.${format}`
+  );
 }
 
-/**
- * Import links from CSV
- */
-export async function importLinks(file: File): Promise<{
-  imported: number;
-  failed: number;
-  errors?: Array<{ row: number; error: string }>;
-}> {
-  const formData = new FormData();
-  formData.append('file', file);
+/** Minimal RFC 4180 parser: quoted fields, doubled quotes, CRLF or LF */
+export function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let quoted = false;
+  const input = text.replace(/^\uFEFF/, '');
 
-  const response = await api.post<
-    ApiResponse<{
-      imported: number;
-      failed: number;
-      errors?: Array<{ row: number; error: string }>;
-    }>
-  >('/links/import', formData, {
-    headers: {
-      'Content-Type': 'multipart/form-data',
-    },
-  });
-  return response.data.data!;
+  for (let i = 0; i < input.length; i++) {
+    const char = input[i];
+    if (quoted) {
+      if (char !== '"') cell += char;
+      else if (input[i + 1] === '"') cell += input[++i];
+      else quoted = false;
+    } else if (char === '"') {
+      quoted = true;
+    } else if (char === ',') {
+      row.push(cell);
+      cell = '';
+    } else if (char === '\n' || char === '\r') {
+      if (char === '\r' && input[i + 1] === '\n') i++;
+      rows.push([...row, cell]);
+      row = [];
+      cell = '';
+    } else {
+      cell += char;
+    }
+  }
+  if (cell || row.length) rows.push([...row, cell]);
+
+  return rows.filter((cells) => cells.some((value) => value.trim() !== ''));
+}
+
+/** Runs a batch endpoint in chunks of the size the backend accepts */
+async function runBatch(
+  path: string,
+  linkIds: string[],
+  body: Record<string, unknown>
+): Promise<BatchResult> {
+  const total: BatchResult = { total: 0, succeeded: 0, failed: 0, results: [] };
+
+  for (let start = 0; start < linkIds.length; start += MAX_PAGE) {
+    const response = await api.post<ApiResponse<BatchResult>>(path, {
+      linkIds: linkIds.slice(start, start + MAX_PAGE),
+      ...body,
+    });
+    const chunk = response.data.data!;
+    total.total += chunk.total;
+    total.succeeded += chunk.succeeded;
+    total.failed += chunk.failed;
+    total.results.push(...chunk.results);
+  }
+
+  return total;
 }
 
 /**
  * Add tags to multiple links
  */
-export async function bulkAddTags(
-  linkIds: string[],
-  tags: string[]
-): Promise<void> {
-  await api.post('/links/bulk-tags', { linkIds, tags });
+export function bulkAddTags(linkIds: string[], tags: string[]): Promise<BatchResult> {
+  return runBatch('/batch/links/tags', linkIds, { tags });
+}
+
+/**
+ * Activate or deactivate multiple links
+ */
+export function bulkSetStatus(linkIds: string[], isActive: boolean): Promise<BatchResult> {
+  return runBatch('/batch/links/status', linkIds, { isActive });
 }
 
 /**

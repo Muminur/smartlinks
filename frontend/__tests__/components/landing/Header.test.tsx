@@ -5,7 +5,10 @@ import { Header } from '@/components/landing/Header';
 
 // Mock stores
 const mockSetTheme = jest.fn();
-let mockAuthState = {
+let mockAuthState: {
+  isAuthenticated: boolean;
+  user: { id: string; email: string; name: string } | null;
+} = {
   isAuthenticated: false,
   user: null,
 };
@@ -23,7 +26,7 @@ jest.mock('@/stores/ui-store', () => ({
 
 // Mock next/link
 jest.mock('next/link', () => {
-  return function Link({ children, href, ...props }: any) {
+  return function Link({ children, href, ...props }: React.ComponentProps<'a'>) {
     return (
       <a href={href} {...props}>
         {children}
@@ -35,17 +38,17 @@ jest.mock('next/link', () => {
 // Mock framer-motion
 jest.mock('framer-motion', () => ({
   motion: {
-    div: ({ children, ...props }: any) => <div {...props}>{children}</div>,
+    div: ({ children, ...props }: React.ComponentProps<'div'>) => <div {...props}>{children}</div>,
   },
-  AnimatePresence: ({ children }: any) => <>{children}</>,
+  AnimatePresence: ({ children }: React.PropsWithChildren) => <>{children}</>,
 }));
 
 // Mock heroicons
 jest.mock('@heroicons/react/24/outline', () => ({
-  SunIcon: (props: any) => <span data-testid="sun-icon" {...props} />,
-  MoonIcon: (props: any) => <span data-testid="moon-icon" {...props} />,
-  Bars3Icon: (props: any) => <span data-testid="bars-icon" {...props} />,
-  XMarkIcon: (props: any) => <span data-testid="x-icon" {...props} />,
+  SunIcon: (props: React.ComponentProps<'span'>) => <span data-testid="sun-icon" {...props} />,
+  MoonIcon: (props: React.ComponentProps<'span'>) => <span data-testid="moon-icon" {...props} />,
+  Bars3Icon: (props: React.ComponentProps<'span'>) => <span data-testid="bars-icon" {...props} />,
+  XMarkIcon: (props: React.ComponentProps<'span'>) => <span data-testid="x-icon" {...props} />,
 }));
 
 describe('Header', () => {
@@ -164,8 +167,9 @@ describe('Header', () => {
     it('always renders the logo', () => {
       render(<Header />);
 
-      const logo = screen.getByText(/shortlinks/i);
-      expect(logo).toBeInTheDocument();
+      // The wordmark is split across elements; match the link's accessible name
+      const logo = screen.getByRole('link', { name: /short\s*links/i });
+      expect(logo).toHaveAttribute('href', '/');
     });
 
     it('always renders navigation links', () => {
@@ -188,7 +192,7 @@ describe('Header', () => {
       render(<Header />);
 
       const themeButtons = screen.getAllByRole('button', { name: /toggle theme/i });
-      fireEvent.click(themeButtons[0]);
+      fireEvent.click(themeButtons[0]!);
 
       expect(mockSetTheme).toHaveBeenCalledWith('dark');
     });

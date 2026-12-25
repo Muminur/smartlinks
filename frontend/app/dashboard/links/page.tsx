@@ -2,7 +2,7 @@
 
 import React from 'react';
 import dynamic from 'next/dynamic';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import {
   Plus,
   Upload,
@@ -23,8 +23,9 @@ import {
   useBulkDeleteLinks,
   useExportLinks,
   useBulkAddTags,
-  useToggleLinkStatus,
+  useBulkSetStatus,
 } from '@/hooks/useLinks';
+import { getLinkById } from '@/lib/api/links';
 import type { Link, LinkFilters } from '@/types';
 import { useLinkStore } from '@/stores/link-store';
 import { toast } from 'sonner';
@@ -55,6 +56,37 @@ const ImportExportDialog = dynamic(() => import('@/components/links/ImportExport
 // Falls back to environment variable or default backend URL
 const SHORT_URL_BASE = process.env.NEXT_PUBLIC_SHORT_URL_BASE || 'http://localhost:5000';
 
+/**
+ * Handles /dashboard/links?create=1, ?import=1 and ?edit=<id>, then drops the
+ * parameter so that the same link works again. Separate component because
+ * useSearchParams needs a Suspense boundary.
+ */
+function DeepLinks({
+  onCreate,
+  onImport,
+  onEdit,
+}: {
+  onCreate: () => void;
+  onImport: () => void;
+  onEdit: (id: string) => void;
+}) {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const create = searchParams.get('create') === '1';
+  const importing = searchParams.get('import') === '1';
+  const editId = searchParams.get('edit');
+
+  React.useEffect(() => {
+    if (!create && !importing && !editId) return;
+    if (create) onCreate();
+    if (importing) onImport();
+    if (editId) onEdit(editId);
+    router.replace('/dashboard/links', { scroll: false });
+  }, [create, importing, editId, onCreate, onImport, onEdit, router]);
+
+  return null;
+}
+
 export default function LinksPage() {
   // Router
   const router = useRouter();
@@ -67,6 +99,17 @@ export default function LinksPage() {
   const [shareModalOpen, setShareModalOpen] = React.useState(false);
   const [importExportModalOpen, setImportExportModalOpen] = React.useState(false);
   const [selectedLink, setSelectedLink] = React.useState<Link | null>(null);
+
+  const openImportExport = React.useCallback(() => setImportExportModalOpen(true), []);
+  const openCreate = React.useCallback(() => setCreateModalOpen(true), []);
+  const openEditById = React.useCallback((id: string) => {
+    getLinkById(id)
+      .then((link) => {
+        setSelectedLink(link);
+        setEditModalOpen(true);
+      })
+      .catch((err: { message?: string }) => toast.error(err.message || 'Link not found'));
+  }, []);
 
   // Store
   const { filters, page, limit, setFilters, setPage, setLimit, resetFilters } = useLinkStore();
@@ -95,7 +138,7 @@ export default function LinksPage() {
   const bulkDeleteMutation = useBulkDeleteLinks();
   const exportMutation = useExportLinks();
   const bulkAddTagsMutation = useBulkAddTags();
-  const toggleStatusMutation = useToggleLinkStatus();
+  const bulkStatusMutation = useBulkSetStatus();
 
   // Handlers
   const handleFiltersChange = (newFilters: Partial<LinkFilters>) => {
@@ -129,7 +172,12 @@ export default function LinksPage() {
   };
 
   const handleDelete = (link: Link) => {
-    if (confirm(`Are you sure you want to delete the link "${link.slug}"?`)) {
+    // Deleting deactivates: the link stays in the list and keeps its analytics
+    if (
+      confirm(
+        `Delete the link "${link.slug}"? It stops redirecting and stays in your list as inactive.`
+      )
+    ) {
       bulkDeleteMutation.mutate([link._id], {
         onSuccess: () => {
           setSelectedIds((prev) => prev.filter((id) => id !== link._id));
@@ -154,24 +202,9 @@ export default function LinksPage() {
   };
 
   const handleBulkExport = (format: 'csv' | 'json') => {
-    const selectedLinks = data?.data.filter((link) =>
-      selectedIds.includes(link._id)
-    );
-    if (!selectedLinks || selectedLinks.length === 0) return;
+    if (selectedIds.length === 0) return;
 
-    exportMutation.mutate({
-      format,
-      params: {
-        fields: [
-          'slug',
-          'originalUrl',
-          'title',
-          'clicks',
-          'uniqueClicks',
-          'createdAt',
-        ],
-      },
-    });
+    exportMutation.mutate({ format, params: { linkIds: selectedIds } });
   };
 
   const handleBulkDelete = () => {
@@ -182,27 +215,19 @@ export default function LinksPage() {
     });
   };
 
-  const handleBulkActivate = () => {
-    const promises = selectedIds.map((id) =>
-      toggleStatusMutation.mutateAsync({ id, isActive: true })
+  const setSelectedStatus = (isActive: boolean) => {
+    bulkStatusMutation.mutate(
+      { linkIds: selectedIds, isActive },
+      {
+        // Keep only the links that failed selected, so they can be retried
+        onSuccess: (result) =>
+          setSelectedIds(result.results.filter((r) => !r.success).map((r) => r.linkId)),
+      }
     );
-
-    Promise.all(promises).then(() => {
-      toast.success(`Activated ${selectedIds.length} link(s)`);
-      setSelectedIds([]);
-    });
   };
 
-  const handleBulkDeactivate = () => {
-    const promises = selectedIds.map((id) =>
-      toggleStatusMutation.mutateAsync({ id, isActive: false })
-    );
-
-    Promise.all(promises).then(() => {
-      toast.success(`Deactivated ${selectedIds.length} link(s)`);
-      setSelectedIds([]);
-    });
-  };
+  const handleBulkActivate = () => setSelectedStatus(true);
+  const handleBulkDeactivate = () => setSelectedStatus(false);
 
   const handleBulkAddTags = () => {
     const tagsInput = prompt('Enter tags (comma-separated):');
@@ -214,9 +239,8 @@ export default function LinksPage() {
     bulkAddTagsMutation.mutate(
       { linkIds: selectedIds, tags: newTags },
       {
-        onSuccess: () => {
-          setSelectedIds([]);
-        },
+        onSuccess: (result) =>
+          setSelectedIds(result.results.filter((r) => !r.success).map((r) => r.linkId)),
       }
     );
   };
@@ -275,7 +299,7 @@ export default function LinksPage() {
 
       {/* Stats Cards */}
       {data && !error && (
-        <div className="grid gap-4 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           <div className="rounded-lg border bg-card p-6 hover:shadow-md transition-shadow">
             <div className="flex items-center justify-between">
               <div className="text-sm font-medium text-muted-foreground">
@@ -363,6 +387,10 @@ export default function LinksPage() {
           onPageSizeChange={handlePageSizeChange}
         />
       )}
+
+      <React.Suspense fallback={null}>
+        <DeepLinks onCreate={openCreate} onImport={openImportExport} onEdit={openEditById} />
+      </React.Suspense>
 
       {/* Modals */}
       <CreateLinkModal

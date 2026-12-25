@@ -33,6 +33,13 @@ export default function DateRangePicker({ value, onChange }: DateRangePickerProp
     to: value.end,
   });
 
+  // The calendar starts from the range in use each time it opens: a preset may
+  // have replaced it, or an earlier pick may have been abandoned
+  const handleOpenChange = (open: boolean) => {
+    if (open) setTempRange({ from: value.start, to: value.end });
+    setIsOpen(open);
+  };
+
   const handlePresetClick = (preset: typeof PRESETS[0]) => {
     const dates = preset.getDates();
     onChange({
@@ -55,12 +62,11 @@ export default function DateRangePicker({ value, onChange }: DateRangePickerProp
   };
 
   const handleCancel = () => {
-    setTempRange({ from: value.start, to: value.end });
     setIsOpen(false);
   };
 
   return (
-    <Popover open={isOpen} onOpenChange={setIsOpen}>
+    <Popover open={isOpen} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <Button
           variant="outline"
@@ -79,10 +85,11 @@ export default function DateRangePicker({ value, onChange }: DateRangePickerProp
           )}
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-auto p-0" align="end">
-        <div className="flex">
+      {/* Stacked and scrollable where two months beside the presets do not fit */}
+      <PopoverContent className="max-h-[80vh] w-auto max-w-[calc(100vw-2rem)] overflow-auto p-0" align="end">
+        <div className="flex flex-col sm:flex-row">
           {/* Presets */}
-          <div className="border-r p-4 space-y-1">
+          <div className="border-b p-4 space-y-1 sm:border-b-0 sm:border-r">
             <p className="text-sm font-medium mb-2">Presets</p>
             {PRESETS.map((preset) => (
               <Button

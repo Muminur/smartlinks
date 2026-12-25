@@ -1,6 +1,6 @@
 'use client';
 
-import { use } from 'react';
+import { use, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/Button';
@@ -22,11 +22,12 @@ export default function LinkAnalyticsPage({ params }: PageProps) {
   const { id } = use(params);
   const router = useRouter();
 
-  const dateRange: DateRange = {
+  // Held in state: a new object on every render would mean a new query key
+  const [dateRange] = useState<DateRange>(() => ({
     start: subDays(new Date(), 30),
     end: new Date(),
     preset: 'last_30_days',
-  };
+  }));
 
   // Fetch link details
   const { data: link, isLoading: linkLoading } = useQuery({
@@ -48,7 +49,7 @@ export default function LinkAnalyticsPage({ params }: PageProps) {
     return (
       <div className="space-y-6">
         <Skeleton className="h-8 w-64" />
-        <div className="grid gap-4 md:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
           {[...Array(4)].map((_, i) => (
             <Skeleton key={i} className="h-32" />
           ))}
@@ -113,7 +114,7 @@ export default function LinkAnalyticsPage({ params }: PageProps) {
       </Card>
 
       {/* Stats Cards */}
-      <div className="grid gap-4 md:grid-cols-4">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle className="text-sm font-medium">Total Clicks</CardTitle>
@@ -160,7 +161,7 @@ export default function LinkAnalyticsPage({ params }: PageProps) {
       </div>
 
       {/* Charts */}
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <ClicksChart linkId={id} dateRange={dateRange} />
         <DeviceStatsCharts linkId={id} dateRange={dateRange} />
       </div>

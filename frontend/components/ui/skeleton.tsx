@@ -70,16 +70,19 @@ export function SkeletonStat() {
   );
 }
 
+/** Fixed, so that server and client render the same bars */
+const CHART_BAR_HEIGHTS = [55, 80, 45, 95, 65, 75, 50];
+
 export function SkeletonChart() {
   return (
     <div className="space-y-4 p-4 border rounded-lg">
       <Skeleton className="h-4 w-32" />
       <div className="flex items-end gap-2 h-40">
-        {Array.from({ length: 7 }).map((_, i) => (
+        {CHART_BAR_HEIGHTS.map((height, i) => (
           <Skeleton
             key={i}
             className="flex-1"
-            height={`${Math.random() * 60 + 40}%`}
+            height={`${height}%`}
           />
         ))}
       </div>

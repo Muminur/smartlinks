@@ -22,7 +22,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Button, Input, Label, Checkbox } from '@/components/ui';
+import { Button, Input, Label } from '@/components/ui';
 import {
   Tooltip,
   TooltipContent,
@@ -39,7 +39,6 @@ import {
   useGetLinkPreview,
 } from '@/hooks/useLinks';
 import { debounce } from '@/lib/utils';
-import { toast } from 'sonner';
 import type { CreateLinkData } from '@/types';
 
 interface CreateLinkModalProps {
@@ -79,7 +78,6 @@ export function CreateLinkModal({
   } = useForm<CreateLinkFormData>({
     resolver: zodResolver(createLinkSchema),
     defaultValues: {
-      generateQR: false,
       tags: [],
     },
   });
@@ -170,13 +168,9 @@ export function CreateLinkModal({
     if (data.password && data.password.trim() !== '') {
       cleanData.password = data.password.trim();
     }
-    if (data.generateQR) {
-      cleanData.generateQR = true;
-    }
 
     createMutation.mutate(cleanData as unknown as CreateLinkData, {
       onSuccess: (link) => {
-        toast.success('Link created successfully!');
         reset();
         setStep('basic');
         setUrlMetadata(null);
@@ -413,19 +407,6 @@ export function CreateLinkModal({
                 )}
               </div>
 
-              {/* Generate QR Code */}
-              <div className="flex items-center space-x-2">
-                <Checkbox
-                  id="generateQR"
-                  {...register('generateQR')}
-                />
-                <label
-                  htmlFor="generateQR"
-                  className="text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70"
-                >
-                  Generate QR code for this link
-                </label>
-              </div>
             </>
           )}
 

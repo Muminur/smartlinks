@@ -97,9 +97,9 @@ export function ShareLinkDialog({
           {/* Direct Share Tab */}
           <TabsContent value="direct" className="space-y-4">
             <div className="space-y-2">
-              <label className="text-sm font-medium">Short URL</label>
+              <label htmlFor="share-url" className="text-sm font-medium">Short URL</label>
               <div className="flex gap-2">
-                <Input value={url} readOnly className="font-mono text-sm" />
+                <Input id="share-url" value={url} readOnly className="font-mono text-sm" />
                 <Button onClick={handleCopy} variant="outline" className="shrink-0">
                   {copied ? (
                     <Check className="h-4 w-4" />

@@ -10,13 +10,14 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { BarChart3, Download, Calendar, TrendingUp, Globe2, Monitor } from 'lucide-react';
 import { ChartSkeleton } from '@/components/ui/ChartSkeleton';
 import type { DateRange } from '@/types/analytics';
+import { rangeNotice } from '@/lib/api/analytics';
 import type { Link } from '@/types';
 import { subDays } from 'date-fns';
 import { getLinks } from '@/lib/api/links';
 
 // Dynamically import heavy chart components with loading states
 const OverviewCards = dynamic(() => import('@/components/analytics/OverviewCards'), {
-  loading: () => <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4"><ChartSkeleton height="h-32" /><ChartSkeleton height="h-32" /><ChartSkeleton height="h-32" /><ChartSkeleton height="h-32" /></div>,
+  loading: () => <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4"><ChartSkeleton height="h-32" /><ChartSkeleton height="h-32" /><ChartSkeleton height="h-32" /><ChartSkeleton height="h-32" /></div>,
 });
 
 const ClicksChart = dynamic(() => import('@/components/analytics/ClicksChart'), {
@@ -80,10 +81,8 @@ export default function AnalyticsPage() {
 
   // Fetch user's links for selector
   const { data: links } = useQuery({
-    queryKey: ['links'],
-    queryFn: async () => {
-      return await getLinks();
-    },
+    queryKey: ['links', 'analytics-selector'],
+    queryFn: () => getLinks({ limit: 100 }),
   });
 
   return (
@@ -96,7 +95,7 @@ export default function AnalyticsPage() {
             Comprehensive insights into your link performance
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <DateRangePicker value={dateRange} onChange={setDateRange} />
           <Button
             variant="outline"
@@ -109,12 +108,18 @@ export default function AnalyticsPage() {
         </div>
       </div>
 
+      {rangeNotice(dateRange) && (
+        <p role="status" className="text-right text-sm text-muted-foreground">
+          {rangeNotice(dateRange)}
+        </p>
+      )}
+
       {/* Link Selector */}
       <Card className="p-4">
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-4">
           <BarChart3 className="h-5 w-5 text-muted-foreground" />
           <Select value={selectedLink} onValueChange={setSelectedLink}>
-            <SelectTrigger className="w-[300px]">
+            <SelectTrigger className="min-w-0 flex-1 sm:w-[300px] sm:flex-none" aria-label="Link">
               <SelectValue placeholder="Select a link" />
             </SelectTrigger>
             <SelectContent>
@@ -134,45 +139,46 @@ export default function AnalyticsPage() {
 
       {/* Tabs */}
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
-        <TabsList className="grid w-full grid-cols-4 lg:w-auto lg:grid-cols-6">
+        {/* Six tabs do not fit a phone: the strip scrolls by itself */}
+        <TabsList className="flex w-full justify-start overflow-x-auto lg:grid lg:w-auto lg:grid-cols-6">
           <TabsTrigger
             value="overview"
-            className="gap-2 data-[state=active]:bg-orange-500 data-[state=active]:text-white"
+            className="shrink-0 gap-2 data-[state=active]:bg-orange-500 data-[state=active]:text-white"
           >
             <TrendingUp className="h-4 w-4" />
             Overview
           </TabsTrigger>
           <TabsTrigger
             value="geographic"
-            className="gap-2 data-[state=active]:bg-orange-500 data-[state=active]:text-white"
+            className="shrink-0 gap-2 data-[state=active]:bg-orange-500 data-[state=active]:text-white"
           >
             <Globe2 className="h-4 w-4" />
             Geographic
           </TabsTrigger>
           <TabsTrigger
             value="devices"
-            className="gap-2 data-[state=active]:bg-orange-500 data-[state=active]:text-white"
+            className="shrink-0 gap-2 data-[state=active]:bg-orange-500 data-[state=active]:text-white"
           >
             <Monitor className="h-4 w-4" />
             Devices
           </TabsTrigger>
           <TabsTrigger
             value="performance"
-            className="gap-2 data-[state=active]:bg-orange-500 data-[state=active]:text-white"
+            className="shrink-0 gap-2 data-[state=active]:bg-orange-500 data-[state=active]:text-white"
           >
             <BarChart3 className="h-4 w-4" />
             Performance
           </TabsTrigger>
           <TabsTrigger
             value="realtime"
-            className="gap-2 data-[state=active]:bg-orange-500 data-[state=active]:text-white"
+            className="shrink-0 gap-2 data-[state=active]:bg-orange-500 data-[state=active]:text-white"
           >
             <Calendar className="h-4 w-4" />
             Real-time
           </TabsTrigger>
           <TabsTrigger
             value="compare"
-            className="data-[state=active]:bg-orange-500 data-[state=active]:text-white"
+            className="shrink-0 data-[state=active]:bg-orange-500 data-[state=active]:text-white"
           >
             Compare
           </TabsTrigger>
@@ -182,7 +188,7 @@ export default function AnalyticsPage() {
         <TabsContent value="overview" className="space-y-6">
           <OverviewCards linkId={selectedLink} dateRange={dateRange} />
 
-          <div className="grid gap-6 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
             <div className="lg:col-span-2">
               <ClicksChart linkId={selectedLink} dateRange={dateRange} />
             </div>
@@ -191,7 +197,7 @@ export default function AnalyticsPage() {
             </div>
           </div>
 
-          <div className="grid gap-6 lg:grid-cols-2">
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
             <TrafficSourcesChart linkId={selectedLink} dateRange={dateRange} />
             <HourlyHeatmap linkId={selectedLink} dateRange={dateRange} />
           </div>

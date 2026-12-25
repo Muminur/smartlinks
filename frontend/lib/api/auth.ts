@@ -4,13 +4,11 @@ import type { ApiResponse, User } from '@/types';
 export interface LoginRequest {
   email: string;
   password: string;
-  rememberMe?: boolean;
 }
 
 export interface LoginResponse {
   user: User;
   accessToken: string;
-  refreshToken?: string;
 }
 
 export interface RegisterRequest {
@@ -21,7 +19,7 @@ export interface RegisterRequest {
 
 export interface RegisterResponse {
   user: User;
-  message: string;
+  accessToken: string;
 }
 
 export interface ForgotPasswordRequest {
@@ -31,6 +29,7 @@ export interface ForgotPasswordRequest {
 export interface ResetPasswordRequest {
   token: string;
   password: string;
+  confirmPassword: string;
 }
 
 export interface VerifyEmailRequest {
@@ -40,11 +39,15 @@ export interface VerifyEmailRequest {
 export interface ChangePasswordRequest {
   currentPassword: string;
   newPassword: string;
+  confirmPassword: string;
 }
 
 export interface RefreshTokenResponse {
   accessToken: string;
 }
+
+/** React Query key of the signed-in user (see hooks/useCurrentUser) */
+export const currentUserKey = ['auth', 'me'] as const;
 
 /**
  * Auth API service
@@ -79,8 +82,13 @@ export const authApi = {
   /**
    * Logout the current user
    */
-  async logout(): Promise<ApiResponse<void>> {
-    const response = await api.post<ApiResponse<void>>('/auth/logout');
+  async logout(token?: string | null): Promise<ApiResponse<void>> {
+    // The token is passed in because the caller clears storage straight away
+    const response = await api.post<ApiResponse<void>>(
+      '/auth/logout',
+      undefined,
+      token ? { headers: { Authorization: `Bearer ${token}` } } : undefined
+    );
     return response.data;
   },
 
@@ -125,9 +133,10 @@ export const authApi = {
   /**
    * Resend verification email
    */
-  async resendVerification(): Promise<ApiResponse<{ message: string }>> {
+  async resendVerification(email: string): Promise<ApiResponse<{ message: string }>> {
     const response = await api.post<ApiResponse<{ message: string }>>(
-      '/auth/resend-verification'
+      '/auth/resend-verification',
+      { email }
     );
     return response.data;
   },
@@ -149,16 +158,6 @@ export const authApi = {
     const response = await api.put<ApiResponse<{ message: string }>>(
       '/auth/change-password',
       data
-    );
-    return response.data;
-  },
-
-  /**
-   * Refresh access token
-   */
-  async refreshToken(): Promise<ApiResponse<RefreshTokenResponse>> {
-    const response = await api.post<ApiResponse<RefreshTokenResponse>>(
-      '/auth/refresh-token'
     );
     return response.data;
   },

@@ -39,8 +39,6 @@ export const API_ENDPOINTS = {
     SUMMARY: (linkId: string) => `/analytics/link/${linkId}/summary`,
     GEOGRAPHIC: (linkId: string) => `/analytics/link/${linkId}/geographic`,
     DEVICES: (linkId: string) => `/analytics/link/${linkId}/devices`,
-    BROWSERS: (linkId: string) => `/analytics/link/${linkId}/browsers`,
-    OS: (linkId: string) => `/analytics/link/${linkId}/os`,
     REFERRERS: (linkId: string) => `/analytics/link/${linkId}/referrers`,
     TIMELINE: (linkId: string) => `/analytics/link/${linkId}/timeline`,
     TRENDING: '/analytics/trending',
@@ -153,7 +151,6 @@ export const PLANS = {
  */
 export const STORAGE_KEYS = {
   AUTH_TOKEN: 'auth-token',
-  REFRESH_TOKEN: 'refresh-token',
   USER: 'user',
   THEME: 'theme',
   SIDEBAR_COLLAPSED: 'sidebar-collapsed',
@@ -166,7 +163,7 @@ export const VALIDATION = {
   PASSWORD: {
     MIN_LENGTH: 8,
     MAX_LENGTH: 128,
-    PATTERN: /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]/,
+    PATTERN: /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/,
   },
   SLUG: {
     MIN_LENGTH: 3,

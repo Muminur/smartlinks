@@ -24,8 +24,8 @@ export const createLinkSchema = z.object({
     .min(3, 'Custom slug must be at least 3 characters')
     .max(50, 'Custom slug must be less than 50 characters')
     .regex(
-      /^[a-zA-Z0-9-_]+$/,
-      'Custom slug can only contain letters, numbers, hyphens, and underscores'
+      /^[a-zA-Z0-9-]+$/,
+      'Custom slug can only contain letters, numbers, and hyphens'
     )
     .optional()
     .or(z.literal('')),
@@ -43,9 +43,10 @@ export const createLinkSchema = z.object({
     .array(z.string())
     .max(10, 'Maximum 10 tags allowed')
     .optional(),
+  // datetime-local inputs give "YYYY-MM-DDTHH:mm" (no zone)
   expiresAt: z
     .string()
-    .datetime({ message: 'Invalid date format' })
+    .refine(date => !Number.isNaN(Date.parse(date)), 'Invalid date format')
     .refine(date => new Date(date) > new Date(), {
       message: 'Expiration date must be in the future',
     })
@@ -64,7 +65,6 @@ export const createLinkSchema = z.object({
     .max(50, 'Password must be less than 50 characters')
     .optional()
     .or(z.literal('')),
-  generateQR: z.boolean().optional(),
 });
 
 export type CreateLinkFormData = z.infer<typeof createLinkSchema>;
@@ -90,7 +90,7 @@ export const updateLinkSchema = z.object({
   isActive: z.boolean().optional(),
   expiresAt: z
     .string()
-    .datetime({ message: 'Invalid date format' })
+    .refine(date => !Number.isNaN(Date.parse(date)), 'Invalid date format')
     .optional()
     .or(z.literal('')),
   maxClicks: z
@@ -100,12 +100,6 @@ export const updateLinkSchema = z.object({
     .max(1000000, 'Maximum 1,000,000 clicks allowed')
     .optional()
     .or(z.nan()),
-  password: z
-    .string()
-    .min(4, 'Password must be at least 4 characters')
-    .max(50, 'Password must be less than 50 characters')
-    .optional()
-    .or(z.literal('')),
 });
 
 export type UpdateLinkFormData = z.infer<typeof updateLinkSchema>;
@@ -143,15 +137,13 @@ export type BulkDeleteData = z.infer<typeof bulkDeleteSchema>;
  */
 export const linkFiltersSchema = z.object({
   search: z.string().optional(),
-  status: z.enum(['all', 'active', 'expired', 'disabled']).optional(),
+  status: z.enum(['all', 'active', 'disabled']).optional(),
   tags: z.array(z.string()).optional(),
   sortBy: z
     .enum(['createdAt', 'clicks', 'title', 'updatedAt'])
     .optional()
     .default('createdAt'),
   sortOrder: z.enum(['asc', 'desc']).optional().default('desc'),
-  startDate: z.string().datetime().optional(),
-  endDate: z.string().datetime().optional(),
   page: z.number().int().positive().optional().default(1),
   limit: z
     .number()

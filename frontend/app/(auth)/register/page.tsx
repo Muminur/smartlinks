@@ -3,7 +3,7 @@
 import { useState, Suspense } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { useForm } from 'react-hook-form';
+import { Controller, useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { FormInput } from '@/components/ui/FormInput';
 import { PasswordInput } from '@/components/ui/PasswordInput';
@@ -12,6 +12,7 @@ import { Checkbox } from '@/components/ui/Checkbox';
 import { Label } from '@/components/ui/label';
 import { Alert } from '@/components/ui/Alert';
 import { registerSchema, type RegisterFormData } from '@/lib/validations/auth';
+import { OAUTH_RETURN_KEY } from '@/lib/utils/safe-redirect';
 import { authApi } from '@/lib/api/auth';
 
 function RegisterForm() {
@@ -22,6 +23,7 @@ function RegisterForm() {
 
   const {
     register,
+    control,
     handleSubmit,
     watch,
     formState: { errors },
@@ -59,10 +61,10 @@ function RegisterForm() {
         setError(response.error?.message || 'Registration failed. Please try again.');
       }
     } catch (err: unknown) {
-      console.error('Registration error:', err);
-      const error = err as { response?: { data?: { error?: { message?: string } } } };
+      // The API client rejects with a plain { message, code, status } object
+      const error = err as { message?: string };
       setError(
-        error.response?.data?.error?.message ||
+        error.message ||
           'An error occurred. Please try again.'
       );
     } finally {
@@ -72,6 +74,7 @@ function RegisterForm() {
 
   const handleOAuthRegister = (provider: 'google' | 'github') => {
     const oauthUrl = authApi.getOAuthUrl(provider);
+    sessionStorage.removeItem(OAUTH_RETURN_KEY);
     window.location.href = oauthUrl;
   };
 
@@ -100,8 +103,8 @@ function RegisterForm() {
             </div>
             <h3 className="text-2xl font-black text-gray-900 dark:text-white mb-3">Account created successfully!</h3>
             <p className="text-base text-gray-700 dark:text-gray-300 mb-2">
-              We&apos;ve sent a verification email to your inbox. Please verify your
-              email address before logging in.
+              You can sign in now. Check your inbox for a verification email to
+              confirm your address.
             </p>
             <p className="text-sm text-gray-600 dark:text-gray-400 font-medium">
               Redirecting to login page...
@@ -196,7 +199,22 @@ function RegisterForm() {
           />
 
           <div className="flex items-start space-x-2 pt-2">
-            <Checkbox id="agreedToTerms" {...register('agreedToTerms')} className="mt-1" />
+            <Controller
+              control={control}
+              name="agreedToTerms"
+              render={({ field, fieldState }) => (
+                <Checkbox
+                  id="agreedToTerms"
+                  ref={field.ref}
+                  checked={field.value}
+                  onCheckedChange={(checked) => field.onChange(checked === true)}
+                  onBlur={field.onBlur}
+                  aria-invalid={fieldState.invalid}
+                  aria-describedby={fieldState.error ? 'agreedToTerms-error' : undefined}
+                  className="mt-1"
+                />
+              )}
+            />
             <Label htmlFor="agreedToTerms" className="text-sm font-medium leading-relaxed text-gray-700 dark:text-gray-300 peer-disabled:cursor-not-allowed peer-disabled:opacity-70">
               I agree to the{' '}
               <Link
@@ -217,7 +235,9 @@ function RegisterForm() {
             </Label>
           </div>
           {errors.agreedToTerms && (
-            <p className="text-sm text-red-600 dark:text-red-400 mt-1">{errors.agreedToTerms.message}</p>
+            <p id="agreedToTerms-error" role="alert" className="text-sm text-red-600 dark:text-red-400 mt-1">
+              {errors.agreedToTerms.message}
+            </p>
           )}
 
           <div className="pt-2">

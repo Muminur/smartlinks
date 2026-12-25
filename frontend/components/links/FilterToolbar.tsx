@@ -5,14 +5,10 @@ import {
   Search,
   Filter,
   X,
-  CalendarIcon,
   SortAsc,
   SortDesc,
   Tag,
 } from 'lucide-react';
-import { format } from 'date-fns';
-import { DayPicker } from 'react-day-picker';
-import 'react-day-picker/style.css';
 import { Button, Input } from '@/components/ui';
 import {
   Select,
@@ -47,14 +43,6 @@ export function FilterToolbar({
 }: FilterToolbarProps) {
   const [searchValue, setSearchValue] = React.useState(filters.search || '');
   const [showFilters, setShowFilters] = React.useState(false);
-  const [dateRange, setDateRange] = React.useState<{
-    from?: Date;
-    to?: Date;
-  }>({
-    from: filters.startDate ? new Date(filters.startDate) : undefined,
-    to: filters.endDate ? new Date(filters.endDate) : undefined,
-  });
-
   // Debounced search handler
   const debouncedSearch = React.useMemo(
     () =>
@@ -72,20 +60,6 @@ export function FilterToolbar({
     debouncedSearch(value);
   };
 
-  const handleDateRangeSelect = (range: { from?: Date; to?: Date } | undefined) => {
-    if (!range) {
-      setDateRange({});
-      onFiltersChange({ startDate: undefined, endDate: undefined });
-      return;
-    }
-
-    setDateRange(range);
-    onFiltersChange({
-      startDate: range.from?.toISOString(),
-      endDate: range.to?.toISOString(),
-    });
-  };
-
   const handleToggleTag = (tag: string) => {
     const currentTags = filters.tags || [];
     const newTags = currentTags.includes(tag)
@@ -97,21 +71,17 @@ export function FilterToolbar({
 
   const handleClearAll = () => {
     setSearchValue('');
-    setDateRange({});
     onClearFilters();
   };
 
   const hasActiveFilters =
     filters.search ||
     (filters.tags && filters.tags.length > 0) ||
-    filters.startDate ||
-    filters.endDate ||
     (filters.status && filters.status !== 'all');
 
   const activeFiltersCount =
     (filters.search ? 1 : 0) +
     (filters.tags?.length || 0) +
-    (filters.startDate ? 1 : 0) +
     (filters.status && filters.status !== 'all' ? 1 : 0);
 
   return (
@@ -198,83 +168,32 @@ export function FilterToolbar({
       {/* Advanced filters panel */}
       {showFilters && (
         <div className="rounded-lg border bg-card p-4">
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             {/* Status filter */}
             <div className="space-y-2">
-              <label className="text-sm font-medium">Status</label>
+              <label htmlFor="filter-status" className="text-sm font-medium">Status</label>
               <Select
                 value={filters.status || 'all'}
                 onValueChange={(value) => onFiltersChange({ status: value as LinkFilters['status'] })}
               >
-                <SelectTrigger>
+                <SelectTrigger id="filter-status">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">All Links</SelectItem>
                   <SelectItem value="active">Active</SelectItem>
-                  <SelectItem value="expired">Expired</SelectItem>
                   <SelectItem value="disabled">Disabled</SelectItem>
                 </SelectContent>
               </Select>
             </div>
 
-            {/* Date range filter */}
-            <div className="space-y-2">
-              <label className="text-sm font-medium">Date Range</label>
-              <Popover>
-                <PopoverTrigger asChild>
-                  <Button
-                    variant="outline"
-                    className={cn(
-                      'w-full justify-start text-left font-normal',
-                      !dateRange.from && 'text-muted-foreground'
-                    )}
-                  >
-                    <CalendarIcon className="mr-2 h-4 w-4" />
-                    {dateRange.from ? (
-                      dateRange.to ? (
-                        <>
-                          {format(dateRange.from, 'LLL dd, y')} -{' '}
-                          {format(dateRange.to, 'LLL dd, y')}
-                        </>
-                      ) : (
-                        format(dateRange.from, 'LLL dd, y')
-                      )
-                    ) : (
-                      <span>Pick a date range</span>
-                    )}
-                  </Button>
-                </PopoverTrigger>
-                <PopoverContent className="w-auto p-0" align="start">
-                  <DayPicker
-                    mode="range"
-                    selected={dateRange.from && dateRange.to ? dateRange as { from: Date; to: Date } : undefined}
-                    onSelect={handleDateRangeSelect}
-                    numberOfMonths={2}
-                  />
-                  {dateRange.from && (
-                    <div className="border-t p-3">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => handleDateRangeSelect(undefined)}
-                        className="w-full"
-                      >
-                        Clear
-                      </Button>
-                    </div>
-                  )}
-                </PopoverContent>
-              </Popover>
-            </div>
-
             {/* Tags filter */}
             {availableTags.length > 0 && (
               <div className="space-y-2 sm:col-span-2 lg:col-span-1">
-                <label className="text-sm font-medium">Tags</label>
+                <label htmlFor="filter-tags" className="text-sm font-medium">Tags</label>
                 <Popover>
                   <PopoverTrigger asChild>
-                    <Button variant="outline" className="w-full justify-start">
+                    <Button id="filter-tags" variant="outline" className="w-full justify-start">
                       <Tag className="mr-2 h-4 w-4" />
                       {filters.tags && filters.tags.length > 0
                         ? `${filters.tags.length} selected`
@@ -352,17 +271,6 @@ export function FilterToolbar({
             </Badge>
           ))}
 
-          {filters.startDate && (
-            <Badge variant="secondary" className="gap-1">
-              Date: {format(new Date(filters.startDate), 'MMM dd, yyyy')}
-              {filters.endDate &&
-                ` - ${format(new Date(filters.endDate), 'MMM dd, yyyy')}`}
-              <X
-                className="h-3 w-3 cursor-pointer"
-                onClick={() => handleDateRangeSelect(undefined)}
-              />
-            </Badge>
-          )}
 
           <Button variant="ghost" size="sm" onClick={handleClearAll}>
             Clear all

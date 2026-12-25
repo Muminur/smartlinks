@@ -1,5 +1,9 @@
 @import "tailwindcss";
 
+/* Tailwind 4 does not look for a config file by itself. Without this, theme
+   classes such as bg-primary generate nothing and `dark:` ignores the toggle. */
+@config "../tailwind.config.ts";
+
 @layer base {
   :root {
     /* Background colors */

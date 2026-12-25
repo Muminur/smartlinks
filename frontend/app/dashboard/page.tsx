@@ -8,6 +8,7 @@ import { StatsCard } from '@/components/dashboard/widgets/StatsCard';
 import { ChartSkeleton } from '@/components/ui/ChartSkeleton';
 import { useAuthStore } from '@/stores/auth-store';
 import { getUserAnalytics } from '@/lib/api/analytics';
+import { errorWithWait } from '@/lib/utils/format-wait';
 import { announceToScreenReader } from '@/lib/accessibility';
 
 // Dynamically import chart widgets with loading states
@@ -58,7 +59,6 @@ export default function DashboardPage() {
     queryKey: ['user-analytics'],
     queryFn: getUserAnalytics,
     staleTime: 60000, // 1 minute
-    retry: 2,
   });
 
   // Calculate click rate (unique visitors / total clicks) if data available
@@ -91,13 +91,13 @@ export default function DashboardPage() {
       {error && (
         <div className="rounded-lg border border-red-200 bg-red-50 p-4 dark:border-red-800 dark:bg-red-950">
           <p className="text-sm text-red-600 dark:text-red-400">
-            Failed to load analytics data. Please try refreshing the page.
+            {errorWithWait(error, 'Failed to load analytics data. Please try refreshing the page.')}
           </p>
         </div>
       )}
 
       {/* Stats Grid */}
-      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
         <StatsCard
           title="Total Links"
           value={isLoading ? '-' : (analytics?.totalLinks ?? 0)}
@@ -136,8 +136,8 @@ export default function DashboardPage() {
       </div>
 
       {/* Charts and Analytics */}
-      <div className="grid gap-6 lg:grid-cols-2">
-        <ClicksChart period="7d" />
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <ClicksChart />
         <TopPerformingLinks />
       </div>
 

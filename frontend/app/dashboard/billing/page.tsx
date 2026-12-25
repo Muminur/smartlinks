@@ -1,9 +1,10 @@
 'use client';
 
-import { useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
-import { useQuery } from '@tanstack/react-query';
-import { useRouter } from 'next/navigation';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
 import {
   CreditCardIcon,
   DocumentTextIcon,
@@ -15,17 +16,29 @@ import {
   XCircleIcon,
 } from '@heroicons/react/24/outline';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Button } from '@/components/ui/Button';
+import { Button, buttonVariants } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { InvoiceDownload } from '@/components/billing/InvoiceDownload';
-import { useToast } from '@/hooks/use-toast';
+import { useCheckoutRedirect } from '@/components/billing/PaymentForm';
+import {
+  PaymentNotifications,
+  usePaymentNotifications,
+  type BillingNotification,
+} from '@/components/billing/PaymentNotifications';
 import { cn } from '@/lib/utils';
 import {
+  billingKeys,
+  describeBillingError,
+  formatBillingDate,
+  formatMoney,
+  formatPlanPrice,
   getBillingHistory,
-  getSubscription,
   getInvoice,
+  getSubscription,
+  invalidateBilling,
   retryPayment,
+  verifyPayment,
   type Payment,
 } from '@/lib/api/billing';
 
@@ -57,72 +70,234 @@ const statusConfig = {
   },
 };
 
-export default function BillingPage() {
-  const [retryingPaymentId, setRetryingPaymentId] = useState<string | null>(null);
-  const { toast } = useToast();
+const quickLinks = [
+  {
+    href: '/dashboard/subscription',
+    icon: CreditCardIcon,
+    title: 'Manage Subscription',
+    description: 'Upgrade, downgrade, or cancel',
+  },
+  {
+    href: '/dashboard/subscription?tab=plans',
+    icon: ArrowPathIcon,
+    title: 'Compare Plans',
+    description: 'View all available plans',
+  },
+  {
+    href: '/#faq',
+    icon: DocumentTextIcon,
+    title: 'Billing Help',
+    description: 'Frequently asked questions',
+  },
+];
+
+/** How often to ask about a payment that is still pending */
+const VERIFY_DELAYS_MS = [2000, 4000, 8000, 16000];
+
+/** What the gateway's redirect back to this page says; it is a claim, not a confirmation */
+function readReturn(params: URLSearchParams): {
+  payment: string | null;
+  transactionId: string | null;
+} {
+  const transactionId = params.get('transactionId');
+  return {
+    payment: params.get('payment'),
+    transactionId:
+      transactionId && /^[A-Za-z0-9_-]{1,100}$/.test(transactionId) ? transactionId : null,
+  };
+}
+
+function describeVerified(payment: Payment): Omit<BillingNotification, 'id' | 'action'> {
+  const amount = formatMoney(payment.amount, payment.currency);
+  switch (payment.status) {
+    case 'completed':
+      return {
+        type: 'success',
+        title: 'Payment confirmed',
+        message: `We received your payment of ${amount}. Your plan is up to date.`,
+      };
+    case 'pending':
+      return {
+        type: 'info',
+        title: 'Your payment is still being processed',
+        message:
+          'This can take a few minutes. Your plan changes as soon as the payment is confirmed; please do not pay again.',
+      };
+    case 'refunded':
+      return {
+        type: 'info',
+        title: 'Payment refunded',
+        message: `Your payment of ${amount} was refunded.`,
+      };
+    default:
+      return {
+        type: 'error',
+        title: 'Payment not completed',
+        message: `Your payment of ${amount} was not successful and your plan has not changed.`,
+      };
+  }
+}
+
+/** Asks the server about a payment, and again a few times while it is pending */
+function useVerification(transactionId: string | null) {
+  const queryClient = useQueryClient();
+  const queryKey = billingKeys.verification(transactionId ?? '');
+  const query = useQuery({
+    queryKey,
+    queryFn: () => verifyPayment(transactionId ?? ''),
+    enabled: transactionId !== null,
+    // Every request counts towards the payment rate limit
+    retry: false,
+    staleTime: Infinity,
+    refetchOnReconnect: false,
+    refetchOnWindowFocus: false,
+    refetchInterval: ({ state }) =>
+      state.status === 'success' && state.data?.status === 'pending'
+        ? (VERIFY_DELAYS_MS[state.dataUpdateCount - 1] ?? false)
+        : false,
+  });
+  return {
+    ...query,
+    dataUpdateCount: queryClient.getQueryState(queryKey)?.dataUpdateCount ?? 0,
+  };
+}
+
+/** Confirms the payment the user has just returned from and describes the outcome */
+function usePaymentReturn(): BillingNotification[] {
   const router = useRouter();
+  const searchParams = useSearchParams();
+  const queryClient = useQueryClient();
+  // Kept in state because the parameters are removed from the URL
+  const [{ payment, transactionId }] = useState(() =>
+    readReturn(new URLSearchParams(searchParams))
+  );
+  const shouldVerify = payment === 'success' && transactionId !== null;
+
+  const { data, error, isFetching, isFetched, dataUpdateCount, refetch } =
+    useVerification(shouldVerify ? transactionId : null);
+
+  // Until the first answer the URL still allows a reload to verify the payment
+  const canCleanUrl = payment !== null && (!shouldVerify || isFetched);
+  useEffect(() => {
+    if (canCleanUrl) router.replace('/dashboard/billing', { scroll: false });
+  }, [canCleanUrl, router]);
+
+  const status = data?.status;
+  useEffect(() => {
+    if (status) void invalidateBilling(queryClient);
+  }, [status, queryClient]);
+
+  const id = 'payment-return';
+  if (payment === 'cancelled') {
+    return [
+      {
+        id,
+        type: 'info',
+        title: 'Checkout cancelled',
+        message: 'You left the payment page before paying. Your plan has not changed.',
+      },
+    ];
+  }
+  if (payment !== 'success') return [];
+  if (!transactionId) {
+    return [
+      {
+        id,
+        type: 'warning',
+        title: 'We could not identify your payment',
+        message: 'Its status will appear in the payment history below.',
+      },
+    ];
+  }
+
+  const isPolling =
+    !error && status === 'pending' && dataUpdateCount <= VERIFY_DELAYS_MS.length;
+  if (isFetching || isPolling || (!data && !error)) {
+    return [
+      {
+        id,
+        type: 'info',
+        title: 'Confirming your payment…',
+        message: 'We are checking the payment with the payment provider.',
+      },
+    ];
+  }
+  const checkAgain = { label: 'Check again', onClick: () => void refetch() };
+  if (error || !data) {
+    return [
+      {
+        id,
+        type: 'warning',
+        title: 'We could not confirm your payment yet',
+        message: `${describeBillingError(error).message} If you have paid, please do not pay again.`,
+        action: checkAgain,
+      },
+    ];
+  }
+  return [
+    { id, ...describeVerified(data), action: status === 'pending' ? checkAgain : undefined },
+  ];
+}
+
+function BillingContent() {
+  const [page, setPage] = useState(1);
+  const queryClient = useQueryClient();
+  const { isRedirecting, redirect } = useCheckoutRedirect();
+  const { notifications, notify, dismissNotification } = usePaymentNotifications();
+  const returnNotifications = usePaymentReturn();
 
   // Fetch subscription data
-  const { data: subscription, isLoading: isLoadingSubscription } = useQuery({
-    queryKey: ['subscription'],
+  const {
+    data: subscription,
+    isLoading: isLoadingSubscription,
+    refetch: refetchSubscription,
+  } = useQuery({
+    queryKey: billingKeys.subscription,
     queryFn: getSubscription,
-    staleTime: 1000 * 60 * 5,
+    staleTime: 1000 * 60 * 2,
   });
 
   // Fetch billing history
   const {
     data: billingData,
     isLoading: isLoadingBilling,
+    isPlaceholderData,
     refetch: refetchBilling,
   } = useQuery({
-    queryKey: ['billing-history'],
-    queryFn: () => getBillingHistory({ limit: 20 }),
+    queryKey: billingKeys.historyPage(page),
+    queryFn: () => getBillingHistory({ page, limit: 20 }),
     staleTime: 1000 * 60 * 5,
+    placeholderData: keepPreviousData,
   });
 
-  const handleRetryPayment = async (paymentId: string) => {
-    setRetryingPaymentId(paymentId);
-    try {
-      const result = await retryPayment(paymentId);
-      if (result.checkoutUrl) {
-        window.location.href = result.checkoutUrl;
-      } else {
-        toast({
-          title: 'Payment Retry Initiated',
-          description: 'Your payment is being processed.',
-        });
-        refetchBilling();
-      }
-    } catch (error) {
-      toast({
-        title: 'Retry Failed',
-        description: 'Unable to retry payment. Please try again.',
-        variant: 'destructive',
+  const retryMutation = useMutation({
+    mutationFn: async (paymentId: string) => {
+      const { checkoutUrl } = await retryPayment(paymentId);
+      redirect(checkoutUrl);
+    },
+    // Each call creates a payment, so it must not be repeated automatically
+    retry: false,
+    onError: (error) => {
+      const { kind, title, message } = describeBillingError(error);
+      notify({
+        type: kind === 'gateway-unavailable' ? 'warning' : 'error',
+        title: kind === 'other' ? 'Could not start the payment' : title,
+        message,
       });
-    } finally {
-      setRetryingPaymentId(null);
-    }
-  };
+    },
+    onSettled: () => invalidateBilling(queryClient),
+  });
 
-  const formatDate = (dateString: string) => {
-    return new Date(dateString).toLocaleDateString('en-US', {
-      year: 'numeric',
-      month: 'long',
-      day: 'numeric',
-    });
-  };
-
-  const formatCurrency = (amount: number, currency: string = 'USD') => {
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency,
-    }).format(amount);
-  };
-
+  const startDate = formatBillingDate(subscription?.startDate);
+  const endDate = formatBillingDate(subscription?.endDate);
+  const pages = billingData?.pagination.pages ?? 1;
   const payments = billingData?.payments || [];
 
   return (
     <div className="space-y-8">
+      <PaymentNotifications notifications={returnNotifications} />
+      <PaymentNotifications notifications={notifications} onDismiss={dismissNotification} />
+
       {/* Header */}
       <div>
         <h1 className="text-3xl font-bold">Billing</h1>
@@ -164,40 +339,44 @@ export default function BillingPage() {
                   </Badge>
                 </div>
                 <div className="space-y-1 text-sm text-muted-foreground">
-                  {subscription.planDetails?.price !== undefined && (
-                    <p>
-                      <span className="font-medium text-foreground">
-                        {formatCurrency(subscription.planDetails.price)}
-                      </span>{' '}
-                      / month
+                  {subscription.planDetails && (
+                    <p className="font-medium text-foreground">
+                      {formatPlanPrice(subscription.planDetails)}
                     </p>
                   )}
-                  {subscription.startDate && (
+                  {startDate && <p>Started: {startDate}</p>}
+                  {endDate && (
                     <p>
-                      Started: {formatDate(subscription.startDate)}
-                    </p>
-                  )}
-                  {subscription.endDate && (
-                    <p>
-                      {subscription.autoRenew ? 'Renews' : 'Ends'}: {formatDate(subscription.endDate)}
+                      {subscription.autoRenew
+                        ? 'Renews'
+                        : subscription.isActive
+                          ? 'Ends'
+                          : 'Ended'}
+                      : {endDate}
                     </p>
                   )}
                 </div>
               </div>
               <div className="flex gap-3">
-                <Button variant="outline" asChild>
-                  <a href="/dashboard/subscription">Manage Plan</a>
-                </Button>
+                <Link
+                  href="/dashboard/subscription"
+                  className={buttonVariants({ variant: 'outline' })}
+                >
+                  Manage Plan
+                </Link>
                 {subscription.currentPlan !== 'enterprise' && (
-                  <Button asChild>
-                    <a href="/pricing">Upgrade</a>
-                  </Button>
+                  <Link href="/dashboard/subscription?tab=plans" className={buttonVariants()}>
+                    Upgrade
+                  </Link>
                 )}
               </div>
             </div>
           ) : (
-            <div className="text-center py-8 text-muted-foreground">
+            <div role="alert" className="space-y-3 text-center py-8 text-muted-foreground">
               <p>Unable to load subscription information</p>
+              <Button variant="outline" size="sm" onClick={() => refetchSubscription()}>
+                Try again
+              </Button>
             </div>
           )}
         </CardContent>
@@ -234,6 +413,9 @@ export default function BillingPage() {
             <div className="space-y-3">
               {payments.map((payment, index) => {
                 const config = statusConfig[payment.status];
+                const isRetrying =
+                  (retryMutation.isPending || isRedirecting) &&
+                  retryMutation.variables === payment._id;
                 const StatusIcon = config.icon;
 
                 return (
@@ -268,11 +450,17 @@ export default function BillingPage() {
                       </div>
                       <div>
                         <p className="font-medium text-foreground">
-                          {formatCurrency(payment.amount, payment.currency)}
+                          {formatMoney(payment.amount, payment.currency)}
+                          {typeof payment.planId === 'object' && payment.planId && (
+                            <span className="font-normal text-muted-foreground">
+                              {' '}
+                              for {payment.planId.name}
+                            </span>
+                          )}
                         </p>
                         <div className="flex items-center gap-2 text-sm text-muted-foreground">
                           <CalendarIcon className="h-4 w-4" />
-                          <span>{formatDate(payment.createdAt)}</span>
+                          <span>{formatBillingDate(payment.createdAt) ?? 'Date unknown'}</span>
                           {payment.invoiceNumber && (
                             <>
                               <span className="text-border">|</span>
@@ -291,8 +479,9 @@ export default function BillingPage() {
                           <Button
                             variant="outline"
                             size="sm"
-                            onClick={() => handleRetryPayment(payment._id)}
-                            isLoading={retryingPaymentId === payment._id}
+                            onClick={() => retryMutation.mutate(payment._id)}
+                            isLoading={isRetrying}
+                            disabled={retryMutation.isPending || isRedirecting}
                             className="gap-1"
                           >
                             <ArrowPathIcon className="h-4 w-4" />
@@ -309,6 +498,13 @@ export default function BillingPage() {
                 );
               })}
             </div>
+          ) : !billingData ? (
+            <div role="alert" className="space-y-3 py-12 text-center text-muted-foreground">
+              <p>Unable to load your payment history</p>
+              <Button variant="outline" size="sm" onClick={() => refetchBilling()}>
+                Try again
+              </Button>
+            </div>
           ) : (
             <div className="text-center py-12">
               <DocumentTextIcon className="h-12 w-12 text-muted-foreground mx-auto mb-4" />
@@ -318,45 +514,65 @@ export default function BillingPage() {
               </p>
             </div>
           )}
+          {pages > 1 && (
+            <nav
+              aria-label="Payment history pages"
+              className="mt-6 flex flex-wrap items-center justify-between gap-4"
+            >
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setPage(page - 1)}
+                disabled={page <= 1 || isPlaceholderData}
+              >
+                Previous
+              </Button>
+              <span className="text-sm text-muted-foreground" aria-live="polite">
+                Page {page} of {pages}
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setPage(page + 1)}
+                disabled={page >= pages || isPlaceholderData}
+              >
+                Next
+              </Button>
+            </nav>
+          )}
         </CardContent>
       </Card>
 
       {/* Quick Links */}
-      <div className="grid gap-4 sm:grid-cols-3">
-        <Card className="hover:border-primary/50 transition-colors cursor-pointer" onClick={() => router.push('/dashboard/subscription')}>
-          <CardContent className="flex items-center gap-4 pt-6">
-            <div className="rounded-lg bg-primary/10 p-3">
-              <CreditCardIcon className="h-6 w-6 text-primary" />
-            </div>
-            <div>
-              <h3 className="font-medium text-foreground">Manage Subscription</h3>
-              <p className="text-sm text-muted-foreground">Upgrade, downgrade, or cancel</p>
-            </div>
-          </CardContent>
-        </Card>
-        <Card className="hover:border-primary/50 transition-colors cursor-pointer" onClick={() => router.push('/pricing')}>
-          <CardContent className="flex items-center gap-4 pt-6">
-            <div className="rounded-lg bg-primary/10 p-3">
-              <ArrowPathIcon className="h-6 w-6 text-primary" />
-            </div>
-            <div>
-              <h3 className="font-medium text-foreground">Compare Plans</h3>
-              <p className="text-sm text-muted-foreground">View all available plans</p>
-            </div>
-          </CardContent>
-        </Card>
-        <Card className="hover:border-primary/50 transition-colors cursor-pointer" onClick={() => router.push('/help/billing')}>
-          <CardContent className="flex items-center gap-4 pt-6">
-            <div className="rounded-lg bg-primary/10 p-3">
-              <DocumentTextIcon className="h-6 w-6 text-primary" />
-            </div>
-            <div>
-              <h3 className="font-medium text-foreground">Billing Help</h3>
-              <p className="text-sm text-muted-foreground">FAQ and support</p>
-            </div>
-          </CardContent>
-        </Card>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        {quickLinks.map(({ href, icon: Icon, title, description }) => (
+          <Link
+            key={href}
+            href={href}
+            className="rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+          >
+            <Card className="h-full hover:border-primary/50 transition-colors">
+              <CardContent className="flex items-center gap-4 pt-6">
+                <div className="rounded-lg bg-primary/10 p-3">
+                  <Icon className="h-6 w-6 text-primary" aria-hidden="true" />
+                </div>
+                <div>
+                  <h3 className="font-medium text-foreground">{title}</h3>
+                  <p className="text-sm text-muted-foreground">{description}</p>
+                </div>
+              </CardContent>
+            </Card>
+          </Link>
+        ))}
       </div>
     </div>
+  );
+}
+
+export default function BillingPage() {
+  return (
+    <Suspense fallback={<Skeleton className="h-96" />}>
+      <BillingContent />
+    </Suspense>
   );
 }

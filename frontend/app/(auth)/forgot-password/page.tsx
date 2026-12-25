@@ -12,6 +12,7 @@ import {
   type ForgotPasswordFormData,
 } from '@/lib/validations/auth';
 import { authApi } from '@/lib/api/auth';
+import { errorWithWait } from '@/lib/utils/format-wait';
 
 export default function ForgotPasswordPage() {
   const [error, setError] = useState<string | null>(null);
@@ -45,12 +46,7 @@ export default function ForgotPasswordPage() {
         );
       }
     } catch (err: unknown) {
-      console.error('Forgot password error:', err);
-      const error = err as { response?: { data?: { error?: { message?: string } } } };
-      setError(
-        error.response?.data?.error?.message ||
-          'An error occurred. Please try again.'
-      );
+      setError(errorWithWait(err, 'An error occurred. Please try again.'));
     } finally {
       setIsLoading(false);
     }
@@ -82,13 +78,14 @@ export default function ForgotPasswordPage() {
             Check your email
           </h2>
           <p className="text-base text-gray-700 dark:text-gray-300 mb-6 max-w-md mx-auto">
-            We&apos;ve sent a password reset link to your email address. Please check
-            your inbox and follow the instructions to reset your password.
+            If an account exists for that address, we&apos;ve sent it a password reset link.
+            Check your inbox and follow the instructions.
           </p>
           <Alert variant="info" className="mb-6">
             <p className="text-sm">
               If you don&apos;t receive an email within a few minutes, please check
-              your spam folder or try again.
+              your spam folder. You can request up to 3 links per hour for one address
+              (10 per hour from one network).
             </p>
           </Alert>
           <Link href="/login">

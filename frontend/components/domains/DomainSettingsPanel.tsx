@@ -20,6 +20,7 @@ import {
 import { Separator } from '@/components/ui/separator';
 import { useUpdateDomain, useDeleteDomain } from '@/hooks/useDomains';
 import type { Domain } from '@/lib/api/domains';
+import { DomainTransferNote } from './DomainTransferNote';
 
 interface DomainSettingsPanelProps {
   domain: Domain;
@@ -31,15 +32,16 @@ export function DomainSettingsPanel({ domain, onDeleted, className }: DomainSett
   const updateMutation = useUpdateDomain();
   const deleteMutation = useDeleteDomain();
 
-  const [isActive, setIsActive] = React.useState(domain.status === 'active');
-  const [sslEnabled, setSslEnabled] = React.useState(domain.sslStatus === 'active');
+  const [isActive, setIsActive] = React.useState(domain.status === 'verified');
+  const savedSsl = domain.sslEnabled ?? domain.sslStatus === 'active';
+  const [sslEnabled, setSslEnabled] = React.useState(savedSsl);
   const [deleteDialogOpen, setDeleteDialogOpen] = React.useState(false);
 
   // Sync local state with domain prop changes
   React.useEffect(() => {
-    setIsActive(domain.status === 'active');
-    setSslEnabled(domain.sslStatus === 'active');
-  }, [domain.status, domain.sslStatus]);
+    setIsActive(domain.status === 'verified');
+    setSslEnabled(savedSsl);
+  }, [domain.status, savedSsl]);
 
   const handleToggleActive = async (checked: boolean) => {
     setIsActive(checked);
@@ -196,15 +198,7 @@ export function DomainSettingsPanel({ domain, onDeleted, className }: DomainSett
             </div>
           </div>
 
-          {/* Warning if domain is default */}
-          {domain.isDefault && (
-            <div className="flex items-start gap-2 rounded-lg bg-yellow-500/10 p-3 border border-yellow-500/20">
-              <AlertTriangle className="h-4 w-4 text-yellow-600 dark:text-yellow-400 mt-0.5 shrink-0" />
-              <p className="text-sm text-yellow-700 dark:text-yellow-300">
-                This is your default domain. Deleting it will affect how new links are created. Consider setting a different domain as default first.
-              </p>
-            </div>
-          )}
+          <DomainTransferNote />
         </div>
 
         {/* Loading State */}

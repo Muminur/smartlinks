@@ -5,11 +5,12 @@ import dynamic from 'next/dynamic';
 import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/Button';
-import { Skeleton } from '@/components/ui/skeleton';
 import { Download, TrendingUp } from 'lucide-react';
-import { API_ENDPOINTS, CHART_COLORS } from '@/lib/constants';
-import api from '@/lib/axios';
-import type { DateRange, TimeSeriesData, TimeGranularity } from '@/types/analytics';
+import { CHART_COLORS } from '@/lib/constants';
+import { errorWithWait } from '@/lib/utils/format-wait';
+import { isAccountAnalyticsTimeout } from '@/lib/query-retry';
+import { getClicks } from '@/lib/api/analytics';
+import type { DateRange, TimeGranularity } from '@/types/analytics';
 import { format } from 'date-fns';
 import { ChartSkeleton } from '@/components/ui/ChartSkeleton';
 
@@ -35,30 +36,18 @@ const GRANULARITY_OPTIONS: { value: TimeGranularity; label: string }[] = [
   { value: 'monthly', label: 'Monthly' },
 ];
 
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+const PERIODS = { hourly: 'hour', daily: 'day', weekly: 'week', monthly: 'month' } as const;
+
 export default function ClicksChart({ linkId, dateRange }: ClicksChartProps) {
   const [granularity, setGranularity] = useState<TimeGranularity>('daily');
 
-  const { data, isLoading, error } = useQuery<{
-    success: boolean;
-    data: TimeSeriesData[];
-  }>({
+  const { data, isLoading, error } = useQuery({
     queryKey: ['analytics-timeseries', linkId, dateRange, granularity],
-    queryFn: async () => {
-      const params = {
-        startDate: dateRange.start.toISOString(),
-        endDate: dateRange.end.toISOString(),
-        period: granularity === 'hourly' ? 'hour' : granularity === 'daily' ? 'day' : granularity === 'weekly' ? 'week' : 'month',
-      };
-
-      const endpoint =
-        linkId === 'all'
-          ? API_ENDPOINTS.ANALYTICS.USER
-          : API_ENDPOINTS.ANALYTICS.TIMELINE(linkId);
-
-      const response = await api.get(endpoint, { params });
-      return response.data;
-    },
-    refetchInterval: 60000,
+    queryFn: () => getClicks(linkId, PERIODS[granularity], dateRange),
+    // Polling would repeat a query the server has just given up on
+    refetchInterval: (query) => (isAccountAnalyticsTimeout(query.state.error) ? false : 60000),
   });
 
   const handleExportChart = async () => {
@@ -95,7 +84,9 @@ export default function ClicksChart({ linkId, dateRange }: ClicksChartProps) {
     return (
       <Card>
         <CardContent className="p-6">
-          <p className="text-sm text-red-500">Failed to load chart data</p>
+          <p role="alert" className="text-sm text-red-500">
+            {errorWithWait(error, 'Failed to load chart data')}
+          </p>
         </CardContent>
       </Card>
     );
@@ -104,13 +95,14 @@ export default function ClicksChart({ linkId, dateRange }: ClicksChartProps) {
   return (
     <Card id="clicks-chart">
       <CardHeader>
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
+        {/* The controls move below the title when there is no room beside it */}
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
+          <div className="flex items-center gap-2 whitespace-nowrap">
             <TrendingUp className="h-5 w-5 text-muted-foreground" />
             <CardTitle>Clicks Over Time</CardTitle>
           </div>
-          <div className="flex items-center gap-2">
-            <div className="flex gap-1 rounded-md border p-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap gap-1 rounded-md border p-1">
               {GRANULARITY_OPTIONS.map((option) => (
                 <Button
                   key={option.value}
@@ -127,20 +119,25 @@ export default function ClicksChart({ linkId, dateRange }: ClicksChartProps) {
               variant="outline"
               size="sm"
               onClick={handleExportChart}
-              disabled={isLoading || !data?.data}
+              disabled={isLoading || !data}
             >
               <Download className="h-4 w-4 mr-1" />
               Export
             </Button>
           </div>
         </div>
+        {granularity === 'hourly' && dateRange.end.getTime() - dateRange.start.getTime() > WEEK_MS && (
+          <p className="text-xs text-muted-foreground">
+            Hourly view shows only the last 7 days of the selected range.
+          </p>
+        )}
       </CardHeader>
       <CardContent>
         {isLoading ? (
           <ChartSkeleton height="h-[400px]" />
-        ) : data?.data && data.data.length > 0 ? (
+        ) : data && data.length > 0 ? (
           <ResponsiveContainer width="100%" height={400}>
-            <LineChart data={data.data} margin={{ top: 5, right: 30, left: 20, bottom: 5 }}>
+            <LineChart data={data} margin={{ top: 5, right: 30, left: 20, bottom: 5 }}>
               <CartesianGrid strokeDasharray="3 3" className="stroke-muted" />
               <XAxis
                 dataKey="timestamp"
@@ -159,18 +156,9 @@ export default function ClicksChart({ linkId, dateRange }: ClicksChartProps) {
               <Legend />
               <Line
                 type="monotone"
-                dataKey="totalClicks"
+                dataKey="clicks"
                 name="Total Clicks"
                 stroke={CHART_COLORS.primary}
-                strokeWidth={2}
-                dot={false}
-                activeDot={{ r: 6 }}
-              />
-              <Line
-                type="monotone"
-                dataKey="uniqueClicks"
-                name="Unique Clicks"
-                stroke={CHART_COLORS.secondary}
                 strokeWidth={2}
                 dot={false}
                 activeDot={{ r: 6 }}

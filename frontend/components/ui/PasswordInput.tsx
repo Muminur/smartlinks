@@ -14,9 +14,12 @@ export interface PasswordInputProps extends Omit<InputProps, 'type'> {
 }
 
 const PasswordInput = React.forwardRef<HTMLInputElement, PasswordInputProps>(
-  ({ showStrength = false, label, error, className, ...props }, ref) => {
+  ({ showStrength = false, label, error, className, id, 'aria-describedby': describedBy, ...props }, ref) => {
     const [showPassword, setShowPassword] = React.useState(false);
     const [strength, setStrength] = React.useState(0);
+    const generatedId = React.useId();
+    const inputId = id ?? generatedId;
+    const errorId = `${inputId}-error`;
 
     const handlePasswordChange = (e: React.ChangeEvent<HTMLInputElement>) => {
       const password = e.target.value;
@@ -32,13 +35,16 @@ const PasswordInput = React.forwardRef<HTMLInputElement, PasswordInputProps>(
     return (
       <div className="w-full">
         {label && (
-          <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+          <label htmlFor={inputId} className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
             {label}
           </label>
         )}
         <div className="relative">
           <Input
             {...props}
+            id={inputId}
+            aria-invalid={error ? true : undefined}
+            aria-describedby={[describedBy, error && errorId].filter(Boolean).join(' ') || undefined}
             ref={ref}
             type={showPassword ? 'text' : 'password'}
             onChange={handlePasswordChange}
@@ -48,7 +54,10 @@ const PasswordInput = React.forwardRef<HTMLInputElement, PasswordInputProps>(
             type="button"
             onClick={() => setShowPassword(!showPassword)}
             className="absolute inset-y-0 right-0 pr-3 flex items-center text-gray-400 hover:text-gray-600 dark:text-gray-500 dark:hover:text-gray-400 transition-colors"
-            tabIndex={-1}
+            // The name stays the same: aria-pressed tells which state it is in
+            aria-label="Show password"
+            aria-pressed={showPassword}
+            aria-controls={inputId}
           >
             {showPassword ? (
               <svg
@@ -88,7 +97,7 @@ const PasswordInput = React.forwardRef<HTMLInputElement, PasswordInputProps>(
           </button>
         </div>
         {error && (
-          <p className="mt-1 text-sm text-red-600 dark:text-red-400" role="alert">
+          <p id={errorId} className="mt-1 text-sm text-red-600 dark:text-red-400" role="alert">
             {error}
           </p>
         )}

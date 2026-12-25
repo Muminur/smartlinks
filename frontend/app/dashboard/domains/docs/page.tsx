@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import React from 'react';
 import { useRouter } from 'next/navigation';
 import {
@@ -471,7 +472,7 @@ export default function DomainDocsPage() {
             ensuring secure HTTPS connections for your short links.
           </p>
 
-          <div className="grid gap-4 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div className="rounded-lg border border-border p-4 space-y-2">
               <div className="flex items-center gap-2">
                 <CheckCircle2 className="h-5 w-5 text-green-600" />
@@ -715,9 +716,12 @@ export default function DomainDocsPage() {
               <AccordionTrigger>Can I transfer my domain to another user?</AccordionTrigger>
               <AccordionContent>
                 <p className="text-sm pt-2">
-                  Domain ownership transfer is available for Business and Enterprise plans. Contact
-                  support to initiate a transfer. Note that transferring a domain will also
-                  transfer all short links created with that domain.
+                  Yes, through our support team:{' '}
+                  <Link href="/dashboard/support" className="text-orange-600 hover:underline">
+                    contact support
+                  </Link>
+                  . The new owner needs a Business or Enterprise plan with room for the links on
+                  that domain.
                 </p>
               </AccordionContent>
             </AccordionItem>
@@ -739,10 +743,6 @@ export default function DomainDocsPage() {
                 to help. Contact us at{' '}
                 <a href="mailto:support@shortlinks.com" className="text-orange-600 hover:underline">
                   support@shortlinks.com
-                </a>{' '}
-                or check our{' '}
-                <a href="/help" className="text-orange-600 hover:underline">
-                  Help Center
                 </a>
                 .
               </p>

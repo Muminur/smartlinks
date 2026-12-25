@@ -8,11 +8,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Skeleton } from '@/components/ui/skeleton';
 import { Button } from '@/components/ui/Button';
 import { ArrowLeftRight, Download } from 'lucide-react';
-import { API_ENDPOINTS, CHART_COLORS } from '@/lib/constants';
-import type { DateRange, ComparisonData } from '@/types/analytics';
+import { CHART_COLORS } from '@/lib/constants';
+import { compareLinks, getClicks } from '@/lib/api/analytics';
+import type { DateRange } from '@/types/analytics';
 import { format } from 'date-fns';
 import { getLinks } from '@/lib/api/links';
-import { api } from '@/lib/axios';
 
 // Dynamically import Recharts components
 const LineChart = dynamic(() => import('recharts').then((mod) => mod.LineChart), { ssr: false });
@@ -34,28 +34,20 @@ export default function ComparisonView({ dateRange }: ComparisonViewProps) {
 
   // Fetch user's links for selectors
   const { data: linksData } = useQuery({
-    queryKey: ['links'],
-    queryFn: async () => {
-      return await getLinks();
-    },
+    queryKey: ['links', 'analytics-selector'],
+    queryFn: () => getLinks({ limit: 100 }),
   });
 
   // Fetch comparison data
-  const { data: comparisonData, isLoading } = useQuery<{
-    success: boolean;
-    data: ComparisonData;
-  }>({
+  const { data: comparisonData, isLoading } = useQuery({
     queryKey: ['analytics-comparison', link1Id, link2Id, dateRange],
     queryFn: async () => {
-      const params = new URLSearchParams({
-        link1: link1Id,
-        link2: link2Id,
-        startDate: dateRange.start.toISOString(),
-        endDate: dateRange.end.toISOString(),
-      });
-
-      const response = await api.get(API_ENDPOINTS.ANALYTICS.COMPARE, { params: Object.fromEntries(params) });
-      return response.data;
+      const ids = [link1Id, link2Id];
+      const [compared, ...series] = await Promise.all([
+        compareLinks(ids, dateRange),
+        ...ids.map((id) => getClicks(id, 'day', dateRange)),
+      ]);
+      return { compared, series };
     },
     enabled: !!link1Id && !!link2Id,
   });
@@ -67,19 +59,28 @@ export default function ComparisonView({ dateRange }: ComparisonViewProps) {
   };
 
   const links = linksData?.data || [];
-  const comparison = comparisonData?.data;
+  // A link with no clicks is absent from the response
+  const statsFor = (id: string) => ({
+    slug: links.find((link) => link._id === id)?.slug ?? id,
+    clicks: 0,
+    uniqueVisitors: 0,
+    uniqueCountries: 0,
+    topCountries: [] as Array<{ country: string; clicks: number }>,
+    ...comparisonData?.compared.find((item) => item.linkId === id),
+  });
+  const comparison = comparisonData && { link1: statsFor(link1Id), link2: statsFor(link2Id) };
 
-  // Merge time series data for comparison chart
-  const mergedTimeSeries = comparison
-    ? comparison.link1.timeSeries.map((item1, index) => {
-        const item2 = comparison.link2.timeSeries[index];
-        return {
-          timestamp: item1.timestamp,
-          link1Clicks: item1.totalClicks,
-          link2Clicks: item2?.totalClicks || 0,
-        };
-      })
-    : [];
+  const days = new Map<string, { date: string; link1Clicks: number; link2Clicks: number }>();
+  comparisonData?.series.forEach((points, index) => {
+    points.forEach(({ timestamp, clicks }) => {
+      const row = days.get(timestamp) ?? { date: timestamp, link1Clicks: 0, link2Clicks: 0 };
+      row[index === 0 ? 'link1Clicks' : 'link2Clicks'] = clicks;
+      days.set(timestamp, row);
+    });
+  });
+  const mergedTimeSeries = [...days.values()]
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .map((row) => ({ ...row, date: format(new Date(row.date), 'MMM dd') }));
 
   return (
     <div className="space-y-6">
@@ -89,11 +90,11 @@ export default function ComparisonView({ dateRange }: ComparisonViewProps) {
           <CardTitle>Compare Links</CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="flex items-center gap-4">
-            <div className="flex-1">
-              <label className="text-sm font-medium mb-2 block">Link 1</label>
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
+            <div className="min-w-0 sm:flex-1">
+              <label htmlFor="compare-link-1" className="text-sm font-medium mb-2 block">Link 1</label>
               <Select value={link1Id} onValueChange={setLink1Id}>
-                <SelectTrigger>
+                <SelectTrigger id="compare-link-1">
                   <SelectValue placeholder="Select first link" />
                 </SelectTrigger>
                 <SelectContent>
@@ -111,15 +112,15 @@ export default function ComparisonView({ dateRange }: ComparisonViewProps) {
               size="icon"
               onClick={handleSwapLinks}
               disabled={!link1Id || !link2Id}
-              className="mt-7"
+              className="self-center sm:mt-7"
             >
               <ArrowLeftRight className="h-4 w-4" />
             </Button>
 
-            <div className="flex-1">
-              <label className="text-sm font-medium mb-2 block">Link 2</label>
+            <div className="min-w-0 sm:flex-1">
+              <label htmlFor="compare-link-2" className="text-sm font-medium mb-2 block">Link 2</label>
               <Select value={link2Id} onValueChange={setLink2Id}>
-                <SelectTrigger>
+                <SelectTrigger id="compare-link-2">
                   <SelectValue placeholder="Select second link" />
                 </SelectTrigger>
                 <SelectContent>
@@ -173,127 +174,33 @@ export default function ComparisonView({ dateRange }: ComparisonViewProps) {
                     </tr>
                   </thead>
                   <tbody>
-                    <tr className="border-b hover:bg-muted/50">
-                      <td className="p-3">Total Clicks</td>
-                      <td className="text-right p-3 font-medium">
-                        {comparison.link1.summary.totalClicks.toLocaleString()}
-                      </td>
-                      <td className="text-right p-3 font-medium">
-                        {comparison.link2.summary.totalClicks.toLocaleString()}
-                      </td>
-                      <td className="text-right p-3">
-                        <span
-                          className={
-                            comparison.link1.summary.totalClicks > comparison.link2.summary.totalClicks
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-red-600 dark:text-red-400'
-                          }
-                        >
-                          {comparison.link1.summary.totalClicks > comparison.link2.summary.totalClicks
-                            ? '+'
-                            : ''}
-                          {(
-                            comparison.link1.summary.totalClicks - comparison.link2.summary.totalClicks
-                          ).toLocaleString()}
-                        </span>
-                      </td>
-                    </tr>
-
-                    <tr className="border-b hover:bg-muted/50">
-                      <td className="p-3">Unique Visitors</td>
-                      <td className="text-right p-3 font-medium">
-                        {comparison.link1.summary.uniqueClicks.toLocaleString()}
-                      </td>
-                      <td className="text-right p-3 font-medium">
-                        {comparison.link2.summary.uniqueClicks.toLocaleString()}
-                      </td>
-                      <td className="text-right p-3">
-                        <span
-                          className={
-                            comparison.link1.summary.uniqueClicks > comparison.link2.summary.uniqueClicks
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-red-600 dark:text-red-400'
-                          }
-                        >
-                          {comparison.link1.summary.uniqueClicks > comparison.link2.summary.uniqueClicks
-                            ? '+'
-                            : ''}
-                          {(
-                            comparison.link1.summary.uniqueClicks - comparison.link2.summary.uniqueClicks
-                          ).toLocaleString()}
-                        </span>
-                      </td>
-                    </tr>
-
-                    <tr className="border-b hover:bg-muted/50">
-                      <td className="p-3">Click-Through Rate</td>
-                      <td className="text-right p-3 font-medium">
-                        {comparison.link1.summary.clickThroughRate.toFixed(2)}%
-                      </td>
-                      <td className="text-right p-3 font-medium">
-                        {comparison.link2.summary.clickThroughRate.toFixed(2)}%
-                      </td>
-                      <td className="text-right p-3">
-                        <span
-                          className={
-                            comparison.link1.summary.clickThroughRate >
-                            comparison.link2.summary.clickThroughRate
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-red-600 dark:text-red-400'
-                          }
-                        >
-                          {comparison.link1.summary.clickThroughRate >
-                          comparison.link2.summary.clickThroughRate
-                            ? '+'
-                            : ''}
-                          {(
-                            comparison.link1.summary.clickThroughRate -
-                            comparison.link2.summary.clickThroughRate
-                          ).toFixed(2)}
-                          %
-                        </span>
-                      </td>
-                    </tr>
-
-                    <tr className="border-b hover:bg-muted/50">
+                    {(
+                      [
+                        ['Total Clicks', 'clicks'],
+                        ['Unique Visitors (recent)', 'uniqueVisitors'],
+                        ['Countries', 'uniqueCountries'],
+                      ] as const
+                    ).map(([label, key]) => {
+                      const a = comparison.link1[key];
+                      const b = comparison.link2[key];
+                      return (
+                        <tr key={key} className="border-b">
+                          <td className="p-3">{label}</td>
+                          <td className="text-right p-3">{a.toLocaleString()}</td>
+                          <td className="text-right p-3">{b.toLocaleString()}</td>
+                          <td className="text-right p-3">{(a - b).toLocaleString()}</td>
+                        </tr>
+                      );
+                    })}
+                    <tr>
                       <td className="p-3">Top Country</td>
-                      <td className="text-right p-3 font-medium">
-                        {comparison.link1.summary.topCountry}
-                      </td>
-                      <td className="text-right p-3 font-medium">
-                        {comparison.link2.summary.topCountry}
-                      </td>
-                      <td className="text-right p-3 text-muted-foreground">-</td>
-                    </tr>
-
-                    <tr className="hover:bg-muted/50">
-                      <td className="p-3">Avg Session Duration</td>
-                      <td className="text-right p-3 font-medium">
-                        {Math.round(comparison.link1.summary.avgSessionDuration)}s
-                      </td>
-                      <td className="text-right p-3 font-medium">
-                        {Math.round(comparison.link2.summary.avgSessionDuration)}s
+                      <td className="text-right p-3">
+                        {comparison.link1.topCountries[0]?.country ?? 'N/A'}
                       </td>
                       <td className="text-right p-3">
-                        <span
-                          className={
-                            comparison.link1.summary.avgSessionDuration >
-                            comparison.link2.summary.avgSessionDuration
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : 'text-red-600 dark:text-red-400'
-                          }
-                        >
-                          {comparison.link1.summary.avgSessionDuration >
-                          comparison.link2.summary.avgSessionDuration
-                            ? '+'
-                            : ''}
-                          {Math.round(
-                            comparison.link1.summary.avgSessionDuration -
-                              comparison.link2.summary.avgSessionDuration
-                          )}
-                          s
-                        </span>
+                        {comparison.link2.topCountries[0]?.country ?? 'N/A'}
                       </td>
+                      <td className="text-right p-3">-</td>
                     </tr>
                   </tbody>
                 </table>

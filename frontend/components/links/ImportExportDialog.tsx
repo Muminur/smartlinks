@@ -5,8 +5,6 @@ import {
   Download,
   Upload,
   FileText,
-  AlertCircle,
-  CheckCircle2,
 } from 'lucide-react';
 import {
   Dialog,
@@ -26,6 +24,7 @@ import {
   SelectValue,
 } from '@/components/ui';
 import { useImportLinks, useExportLinks } from '@/hooks/useLinks';
+import { ImportResults } from './ImportResults';
 import { toast } from 'sonner';
 
 interface ImportExportDialogProps {
@@ -35,13 +34,15 @@ interface ImportExportDialogProps {
 
 const EXPORTABLE_FIELDS = [
   { value: 'slug', label: 'Short URL Slug' },
+  { value: 'shortUrl', label: 'Short URL' },
   { value: 'originalUrl', label: 'Original URL' },
   { value: 'title', label: 'Title' },
   { value: 'description', label: 'Description' },
   { value: 'clicks', label: 'Total Clicks' },
-  { value: 'uniqueClicks', label: 'Unique Clicks' },
   { value: 'tags', label: 'Tags' },
   { value: 'isActive', label: 'Status' },
+  { value: 'expiresAt', label: 'Expiry Date' },
+  { value: 'maxClicks', label: 'Click Limit' },
   { value: 'createdAt', label: 'Created Date' },
   { value: 'updatedAt', label: 'Updated Date' },
 ];
@@ -60,6 +61,7 @@ export function ImportExportDialog({
     'createdAt',
   ]);
 
+  const [progress, setProgress] = React.useState('');
   const importMutation = useImportLinks();
   const exportMutation = useExportLinks();
 
@@ -84,12 +86,12 @@ export function ImportExportDialog({
       return;
     }
 
-    importMutation.mutate(selectedFile, {
-      onSuccess: () => {
-        setSelectedFile(null);
-        onOpenChange(false);
-      },
-    });
+    setProgress('');
+    importMutation.mutate(
+      { file: selectedFile, onProgress: setProgress },
+      // The dialog stays open so that the results can be read
+      { onSuccess: () => setSelectedFile(null) }
+    );
   };
 
   const handleExport = async () => {
@@ -122,7 +124,7 @@ export function ImportExportDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-2xl">
+      <DialogContent className="sm:max-w-2xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Import / Export Links</DialogTitle>
           <DialogDescription>
@@ -141,12 +143,12 @@ export function ImportExportDialog({
             <div className="space-y-4">
               {/* Format Selection */}
               <div className="space-y-2">
-                <Label>Export Format</Label>
+                <Label htmlFor="export-format">Export Format</Label>
                 <Select
                   value={exportFormat}
                   onValueChange={(value: 'csv' | 'json') => setExportFormat(value)}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger id="export-format">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -223,7 +225,9 @@ export function ImportExportDialog({
                   <p className="mt-1 text-sm text-muted-foreground">
                     Your CSV file must include an <code>originalUrl</code> column.
                     Optional columns: <code>customSlug</code>, <code>title</code>,{' '}
-                    <code>description</code>, <code>tags</code> (comma-separated).
+                    <code>description</code>, <code>tags</code> (comma-separated),{' '}
+                    <code>expiresAt</code> (ISO date). Large files are sent in batches, five a
+                    minute, so keep this window open. Imported links get no page preview details.
                   </p>
                 </div>
               </Alert>
@@ -246,44 +250,13 @@ export function ImportExportDialog({
                 )}
               </div>
 
-              {/* Import Results */}
-              {importMutation.isSuccess && importMutation.data && (
-                <Alert
-                  variant={
-                    importMutation.data.failed > 0 ? 'error' : 'success'
-                  }
-                >
-                  {importMutation.data.failed > 0 ? (
-                    <AlertCircle className="h-4 w-4" />
-                  ) : (
-                    <CheckCircle2 className="h-4 w-4" />
-                  )}
-                  <div className="ml-2">
-                    <h4 className="font-medium">Import Complete</h4>
-                    <p className="mt-1 text-sm">
-                      Successfully imported {importMutation.data.imported} links
-                      {importMutation.data.failed > 0 &&
-                        `, ${importMutation.data.failed} failed`}
-                    </p>
-                    {importMutation.data.errors &&
-                      importMutation.data.errors.length > 0 && (
-                        <ul className="mt-2 space-y-1 text-sm">
-                          {importMutation.data.errors.slice(0, 5).map((error) => (
-                            <li key={error.row}>
-                              Row {error.row}: {error.error}
-                            </li>
-                          ))}
-                          {importMutation.data.errors.length > 5 && (
-                            <li>
-                              ... and {importMutation.data.errors.length - 5} more
-                              errors
-                            </li>
-                          )}
-                        </ul>
-                      )}
-                  </div>
-                </Alert>
+              {importMutation.isPending && progress && (
+                <p role="status" className="text-sm text-muted-foreground">
+                  {progress}
+                </p>
               )}
+
+              {importMutation.data && <ImportResults report={importMutation.data} />}
 
               {/* Import Button */}
               <Button

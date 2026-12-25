@@ -6,8 +6,28 @@ import type {
   UpdateLinkData,
   LinkFilters,
   PaginatedResponse,
+  BatchResult,
 } from '@/types';
 import * as linksApi from '@/lib/api/links';
+import { importLinks, summariseImport } from '@/lib/import-links';
+import { exportNotice } from '@/lib/download';
+import { errorWithWait } from '@/lib/utils/format-wait';
+
+/** The API client rejects with a plain { message, code, status } object */
+const errorMessage = (error: unknown, fallback: string) =>
+  (error as { message?: string })?.message || fallback;
+
+/** Reports a batch result, naming the reasons when only some links succeeded */
+function reportBatch(result: BatchResult, done: string) {
+  if (result.failed === 0) {
+    toast.success(`${done} ${result.succeeded} link(s)`);
+    return;
+  }
+  const reasons = new Set(result.results.flatMap((item) => item.error?.message ?? []));
+  toast.warning(`${done} ${result.succeeded} of ${result.total} link(s). ${result.failed} failed.`, {
+    description: [...reasons].slice(0, 3).join('\n'),
+  });
+}
 
 /**
  * Query keys for links
@@ -33,15 +53,6 @@ export function useLinks(
     queryKey: linksKeys.list(filters || {}),
     queryFn: () => linksApi.getLinks(filters),
     staleTime: 30000, // 30 seconds
-    retry: (failureCount, error) => {
-      // Don't retry on authentication errors
-      const err = error as { status?: number; message?: string };
-      if (err.status === 401 || err.status === 403) {
-        return false;
-      }
-      // Retry up to 2 times for other errors
-      return failureCount < 2;
-    },
     meta: {
       errorMessage: 'Failed to load links',
     },
@@ -57,18 +68,6 @@ export function useLink(id: string) {
     queryFn: () => linksApi.getLinkById(id),
     enabled: !!id,
     staleTime: 60000, // 1 minute
-  });
-}
-
-/**
- * Hook to fetch a single link by slug
- */
-export function useLinkBySlug(slug: string) {
-  return useQuery({
-    queryKey: ['link', 'slug', slug],
-    queryFn: () => linksApi.getLinkBySlug(slug),
-    enabled: !!slug,
-    staleTime: 60000,
   });
 }
 
@@ -123,16 +122,7 @@ export function useCreateLink() {
       toast.success('Link created successfully!');
     },
     onError: (error: unknown) => {
-      const err = error as {
-        response?: { data?: { error?: { message?: string }; message?: string } };
-        message?: string;
-      };
-      const message = err?.response?.data?.error?.message
-        || err?.response?.data?.message
-        || err?.message
-        || 'Failed to create link';
-      console.error('Create link error:', message);
-      toast.error(message);
+      toast.error(errorMessage(error, 'Failed to create link'));
     },
   });
 }
@@ -156,8 +146,7 @@ export function useUpdateLink() {
       toast.success('Link updated successfully!');
     },
     onError: (error: unknown) => {
-      const err = error as { response?: { data?: { error?: { message?: string } } } };
-      toast.error(err?.response?.data?.error?.message || 'Failed to update link');
+      toast.error(errorMessage(error, 'Failed to update link'));
     },
   });
 }
@@ -173,6 +162,7 @@ export function useDeleteLink() {
     onSuccess: (_, deletedId) => {
       // Invalidate lists
       queryClient.invalidateQueries({ queryKey: linksKeys.lists() });
+      queryClient.invalidateQueries({ queryKey: ['recent-links'] });
 
       // Remove from cache
       queryClient.removeQueries({ queryKey: linksKeys.detail(deletedId) });
@@ -180,8 +170,7 @@ export function useDeleteLink() {
       toast.success('Link deleted successfully!');
     },
     onError: (error: unknown) => {
-      const err = error as { response?: { data?: { error?: { message?: string } } } };
-      toast.error(err?.response?.data?.error?.message || 'Failed to delete link');
+      toast.error(errorMessage(error, 'Failed to delete link'));
     },
   });
 }
@@ -206,8 +195,7 @@ export function useBulkDeleteLinks() {
       toast.success(`${deletedIds.length} link(s) deleted successfully!`);
     },
     onError: (error: unknown) => {
-      const err = error as { response?: { data?: { error?: { message?: string } } } };
-      toast.error(err?.response?.data?.error?.message || 'Failed to delete links');
+      toast.error(errorMessage(error, 'Failed to delete links'));
     },
   });
 }
@@ -233,8 +221,7 @@ export function useToggleLinkStatus() {
       );
     },
     onError: (error: unknown) => {
-      const err = error as { message?: string; response?: { data?: { error?: { message?: string } } } };
-      toast.error(err?.message || err?.response?.data?.error?.message || 'Failed to update link status');
+      toast.error(errorMessage(error, 'Failed to update link status'));
     },
   });
 }
@@ -258,8 +245,7 @@ export function useGetLinkPreview() {
   return useMutation({
     mutationFn: (url: string) => linksApi.getLinkPreview(url),
     onError: (error: unknown) => {
-      const err = error as { response?: { data?: { error?: { message?: string } } } };
-      toast.error(err?.response?.data?.error?.message || 'Failed to fetch link preview');
+      toast.error(errorMessage(error, 'Failed to fetch link preview'));
     },
   });
 }
@@ -282,8 +268,7 @@ export function useGenerateQRCode() {
       toast.success('QR code generated successfully!');
     },
     onError: (error: unknown) => {
-      const err = error as { response?: { data?: { error?: { message?: string } } } };
-      toast.error(err?.response?.data?.error?.message || 'Failed to generate QR code');
+      toast.error(errorMessage(error, 'Failed to generate QR code'));
     },
   });
 }
@@ -298,28 +283,15 @@ export function useExportLinks() {
       params,
     }: {
       format: 'csv' | 'json';
-      params?: {
-        fields?: string[];
-        startDate?: string;
-        endDate?: string;
-      };
+      params?: { fields?: string[]; linkIds?: string[] };
     }) => linksApi.exportLinks(format, params),
-    onSuccess: (blob, { format }) => {
-      // Create download link
-      const url = window.URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `links-export-${new Date().toISOString()}.${format}`;
-      document.body.appendChild(a);
-      a.click();
-      window.URL.revokeObjectURL(url);
-      document.body.removeChild(a);
-
-      toast.success('Links exported successfully!');
+    onSuccess: (result) => {
+      const notice = exportNotice(result, 'links');
+      if (notice.complete) toast.success(notice.message);
+      else toast.warning(notice.message, { duration: Infinity });
     },
     onError: (error: unknown) => {
-      const err = error as { response?: { data?: { error?: { message?: string } } } };
-      toast.error(err?.response?.data?.error?.message || 'Failed to export links');
+      toast.error(errorWithWait(error, 'Failed to export links'));
     },
   });
 }
@@ -331,28 +303,17 @@ export function useImportLinks() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (file: File) => linksApi.importLinks(file),
-    onSuccess: (result) => {
-      // Invalidate links list
+    mutationFn: ({ file, onProgress }: { file: File; onProgress?: (message: string) => void }) =>
+      importLinks(file, { onProgress }),
+    onSuccess: (report) => {
       queryClient.invalidateQueries({ queryKey: linksKeys.lists() });
 
-      if (result.failed > 0) {
-        toast.warning(
-          `Imported ${result.imported} link(s). ${result.failed} failed.`,
-          {
-            description: result.errors
-              ?.slice(0, 3)
-              .map((e) => `Row ${e.row}: ${e.error}`)
-              .join('\n'),
-          }
-        );
-      } else {
-        toast.success(`Successfully imported ${result.imported} link(s)!`);
-      }
+      const summary = summariseImport(report);
+      if (report.failed > 0 || report.notSent > 0) toast.warning(summary);
+      else toast.success(summary);
     },
     onError: (error: unknown) => {
-      const err = error as { response?: { data?: { error?: { message?: string } } } };
-      toast.error(err?.response?.data?.error?.message || 'Failed to import links');
+      toast.error(errorMessage(error, 'Failed to import links'));
     },
   });
 }
@@ -366,16 +327,32 @@ export function useBulkAddTags() {
   return useMutation({
     mutationFn: ({ linkIds, tags }: { linkIds: string[]; tags: string[] }) =>
       linksApi.bulkAddTags(linkIds, tags),
-    onSuccess: (_, { linkIds }) => {
+    onSuccess: (result) => {
       // Invalidate lists and tags
-      queryClient.invalidateQueries({ queryKey: linksKeys.lists() });
-      queryClient.invalidateQueries({ queryKey: linksKeys.tags() });
-
-      toast.success(`Tags added to ${linkIds.length} link(s)!`);
+      queryClient.invalidateQueries({ queryKey: linksKeys.all });
+      reportBatch(result, 'Added tags to');
     },
     onError: (error: unknown) => {
-      const err = error as { response?: { data?: { error?: { message?: string } } } };
-      toast.error(err?.response?.data?.error?.message || 'Failed to add tags');
+      toast.error(errorMessage(error, 'Failed to add tags'));
+    },
+  });
+}
+
+/**
+ * Hook to activate or deactivate multiple links
+ */
+export function useBulkSetStatus() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ linkIds, isActive }: { linkIds: string[]; isActive: boolean }) =>
+      linksApi.bulkSetStatus(linkIds, isActive),
+    onSuccess: (result, { isActive }) => {
+      queryClient.invalidateQueries({ queryKey: linksKeys.all });
+      reportBatch(result, isActive ? 'Activated' : 'Deactivated');
+    },
+    onError: (error: unknown) => {
+      toast.error(errorMessage(error, 'Failed to update links'));
     },
   });
 }

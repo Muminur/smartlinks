@@ -9,6 +9,7 @@ pnpm-debug.log
 out
 build
 dist
+*.tsbuildinfo
 
 # Environment files
 .env
@@ -17,6 +18,8 @@ dist
 .env.production
 .env.test
 .env*.local
+.env.*
+!.env.example
 
 # IDE
 .vscode

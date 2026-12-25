@@ -13,6 +13,8 @@ import {
   type ResetPasswordFormData,
 } from '@/lib/validations/auth';
 import { authApi } from '@/lib/api/auth';
+import { errorWithWait } from '@/lib/utils/format-wait';
+import { useAuthStore } from '@/stores/auth-store';
 
 function ResetPasswordContent() {
   const router = useRouter();
@@ -51,13 +53,16 @@ function ResetPasswordContent() {
       const response = await authApi.resetPassword({
         token,
         password: data.password,
+        confirmPassword: data.confirmPassword,
       });
 
       if (response.success) {
         setSuccess(true);
+        // The server has ended every session, so drop any held by this browser
+        useAuthStore.getState().logout('password_reset');
         // Redirect to login page after 3 seconds
         setTimeout(() => {
-          router.push('/login');
+          router.push('/login?reason=password_reset');
         }, 3000);
       } else {
         setError(
@@ -66,12 +71,7 @@ function ResetPasswordContent() {
         );
       }
     } catch (err: unknown) {
-      console.error('Reset password error:', err);
-      const error = err as { response?: { data?: { error?: { message?: string } } } };
-      setError(
-        error.response?.data?.error?.message ||
-          'An error occurred. The reset link may have expired.'
-      );
+      setError(errorWithWait(err, 'An error occurred. The reset link may have expired.'));
     } finally {
       setIsLoading(false);
     }
@@ -121,13 +121,13 @@ function ResetPasswordContent() {
             Password reset successful!
           </h2>
           <p className="text-gray-600 mb-6">
-            Your password has been reset successfully. You can now log in with
-            your new password.
+            Your password has been reset and you have been signed out on all devices.
+            Log in with your new password.
           </p>
           <Alert variant="success" className="mb-6">
             Redirecting to login page in 3 seconds...
           </Alert>
-          <Link href="/login">
+          <Link href="/login?reason=password_reset">
             <Button variant="default" size="lg">
               Go to Login
             </Button>

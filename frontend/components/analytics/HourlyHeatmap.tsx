@@ -4,8 +4,8 @@ import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Clock } from 'lucide-react';
-import { API_ENDPOINTS } from '@/lib/constants';
-import api from '@/lib/axios';
+import { errorWithWait } from '@/lib/utils/format-wait';
+import { getClicks } from '@/lib/api/analytics';
 import type { DateRange, HourlyData } from '@/types/analytics';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 
@@ -18,38 +18,16 @@ const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const HOURS = Array.from({ length: 24 }, (_, i) => i);
 
 export default function HourlyHeatmap({ linkId, dateRange }: HourlyHeatmapProps) {
-  const { data, isLoading, error } = useQuery<{
-    success: boolean;
-    data: HourlyData[];
-  }>({
+  const { data, isLoading, error } = useQuery({
     queryKey: ['analytics-hourly', linkId, dateRange],
     queryFn: async () => {
-      const params = {
-        startDate: dateRange.start.toISOString(),
-        endDate: dateRange.end.toISOString(),
-        period: 'hour',
-      };
-
-      // Use timeline endpoint with hourly period for heatmap data
-      const endpoint =
-        linkId === 'all'
-          ? API_ENDPOINTS.ANALYTICS.USER
-          : API_ENDPOINTS.ANALYTICS.TIMELINE(linkId);
-
-      const response = await api.get(endpoint, { params });
-
-      // Transform timeline data to hourly heatmap format
-      const timeline = response.data.data?.timeline || [];
-      const hourlyData: HourlyData[] = timeline.map((item: { period: string; clicks: number }) => {
-        const date = new Date(item.period);
-        return {
-          hour: date.getHours(),
-          day: date.getDay(),
-          clicks: item.clicks,
-        };
+      // The backend allows at most 7 days of hourly data
+      const points = await getClicks(linkId, 'hour', dateRange);
+      const hourlyData: HourlyData[] = points.map(({ timestamp, clicks }) => {
+        const date = new Date(timestamp);
+        return { hour: date.getHours(), day: date.getDay(), clicks };
       });
-
-      return { success: true, data: hourlyData };
+      return { data: hourlyData };
     },
   });
 
@@ -81,7 +59,9 @@ export default function HourlyHeatmap({ linkId, dateRange }: HourlyHeatmapProps)
     return (
       <Card>
         <CardContent className="p-6">
-          <p className="text-sm text-red-500">Failed to load hourly heatmap</p>
+          <p role="alert" className="text-sm text-red-500">
+            {errorWithWait(error, 'Failed to load hourly heatmap')}
+          </p>
         </CardContent>
       </Card>
     );
@@ -92,7 +72,7 @@ export default function HourlyHeatmap({ linkId, dateRange }: HourlyHeatmapProps)
       <CardHeader>
         <div className="flex items-center gap-2">
           <Clock className="h-5 w-5 text-muted-foreground" />
-          <CardTitle>Hourly Activity Heatmap</CardTitle>
+          <CardTitle>Hourly Activity Heatmap (up to the last 7 days)</CardTitle>
         </div>
       </CardHeader>
       <CardContent>

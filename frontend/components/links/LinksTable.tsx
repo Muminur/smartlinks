@@ -266,10 +266,12 @@ export function LinksTable({
             <Eye className="h-4 w-4 text-muted-foreground" />
             <span className="font-medium">{formatNumber(link.clicks)}</span>
           </div>
-          <div className="flex items-center gap-2 text-sm text-muted-foreground">
-            <TrendingUp className="h-3 w-3" />
-            <span>{formatNumber(link.uniqueClicks || 0)} unique</span>
-          </div>
+          {link.uniqueClicks !== undefined && (
+            <div className="flex items-center gap-2 text-sm text-muted-foreground">
+              <TrendingUp className="h-3 w-3" />
+              <span>{formatNumber(link.uniqueClicks)} unique</span>
+            </div>
+          )}
         </div>
       </TableCell>
 

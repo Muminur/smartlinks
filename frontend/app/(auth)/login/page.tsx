@@ -8,13 +8,30 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { FormInput } from '@/components/ui/FormInput';
 import { PasswordInput } from '@/components/ui/PasswordInput';
 import { Button } from '@/components/ui/Button';
-import { Checkbox } from '@/components/ui/Checkbox';
-import { Label } from '@/components/ui/label';
 import { Alert } from '@/components/ui/Alert';
-import { loginSchema } from '@/lib/validations/auth';
+import { loginSchema, type LoginFormData } from '@/lib/validations/auth';
 import { authApi } from '@/lib/api/auth';
+import { OAUTH_RETURN_KEY, safeReturnPath } from '@/lib/utils/safe-redirect';
 import { useAuthStore } from '@/stores/auth-store';
 import { STORAGE_KEYS } from '@/lib/constants';
+
+/** Why the user was sent here (the `reason` query parameter) */
+const REASONS: Record<string, { variant: 'info' | 'success' | 'error'; text: string }> = {
+  session_expired: { variant: 'info', text: 'Your session has expired. Sign in to continue.' },
+  signin_incomplete: { variant: 'info', text: 'Sign-in did not complete. Please sign in again.' },
+  password_changed: {
+    variant: 'success',
+    text: 'Your password was changed and you were signed out everywhere. Sign in with the new password.',
+  },
+  password_reset: {
+    variant: 'success',
+    text: 'Your password was reset and you were signed out everywhere. Sign in with the new password.',
+  },
+  account_banned: {
+    variant: 'error',
+    text: 'This account has been suspended. Contact support if you think this is a mistake.',
+  },
+};
 
 function LoginContent() {
   const router = useRouter();
@@ -23,8 +40,10 @@ function LoginContent() {
   const [isLoading, setIsLoading] = useState(false);
   const { setUser, setToken } = useAuthStore();
 
-  const redirectTo = searchParams.get('redirect') || '/dashboard';
+  // Only follow same-site paths, never a full or protocol-relative URL
+  const redirectTo = safeReturnPath(searchParams.get('redirect'));
   const verified = searchParams.get('verified');
+  const notice = REASONS[searchParams.get('reason') ?? ''];
 
   const {
     register,
@@ -35,11 +54,10 @@ function LoginContent() {
     defaultValues: {
       email: '',
       password: '',
-      rememberMe: false,
     },
   });
 
-  const onSubmit = async (data: { email: string; password: string; rememberMe?: boolean }) => {
+  const onSubmit = async (data: LoginFormData) => {
     setError(null);
     setIsLoading(true);
 
@@ -60,10 +78,10 @@ function LoginContent() {
         setError(response.error?.message || 'Login failed. Please try again.');
       }
     } catch (err: unknown) {
-      console.error('Login error:', err);
-      const error = err as { response?: { data?: { error?: { message?: string } } } };
+      // The API client rejects with a plain { message, code, status } object
+      const error = err as { message?: string };
       setError(
-        error.response?.data?.error?.message ||
+        error.message ||
           'An error occurred. Please try again.'
       );
     } finally {
@@ -73,6 +91,7 @@ function LoginContent() {
 
   const handleOAuthLogin = (provider: 'google' | 'github') => {
     const oauthUrl = authApi.getOAuthUrl(provider);
+    sessionStorage.setItem(OAUTH_RETURN_KEY, redirectTo);
     window.location.href = oauthUrl;
   };
 
@@ -98,6 +117,12 @@ function LoginContent() {
               Your email has been verified successfully! You can now log in to
               your account.
             </p>
+          </Alert>
+        )}
+
+        {notice && !error && (
+          <Alert variant={notice.variant} className="mb-6">
+            {notice.text}
           </Alert>
         )}
 
@@ -138,14 +163,7 @@ function LoginContent() {
             error={errors.password?.message}
           />
 
-          <div className="flex items-center justify-between">
-            <div className="flex items-center space-x-2">
-              <Checkbox id="rememberMe" {...register('rememberMe')} />
-              <Label htmlFor="rememberMe" className="text-sm font-medium leading-none text-gray-700 dark:text-gray-300 peer-disabled:cursor-not-allowed peer-disabled:opacity-70">
-                Remember me
-              </Label>
-            </div>
-
+          <div className="flex justify-end">
             <Link
               href="/forgot-password"
               className="text-sm font-semibold text-orange-600 hover:text-orange-700 dark:text-orange-500 dark:hover:text-orange-400 transition-colors"

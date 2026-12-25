@@ -6,6 +6,8 @@ import Link from 'next/link';
 import { Button } from '@/components/ui/Button';
 import { Alert } from '@/components/ui/Alert';
 import { authApi } from '@/lib/api/auth';
+import { errorWithWait } from '@/lib/utils/format-wait';
+import { useAuthStore } from '@/stores/auth-store';
 
 function VerifyEmailContent() {
   const router = useRouter();
@@ -18,6 +20,9 @@ function VerifyEmailContent() {
   const [errorMessage, setErrorMessage] = useState<string>('');
   const [isResending, setIsResending] = useState(false);
   const [resendSuccess, setResendSuccess] = useState(false);
+  const userEmail = useAuthStore((state) => state.user?.email);
+  const [typedEmail, setTypedEmail] = useState<string | null>(null);
+  const email = typedEmail ?? userEmail ?? '';
 
   useEffect(() => {
     if (!token) {
@@ -43,11 +48,11 @@ function VerifyEmailContent() {
           );
         }
       } catch (err: unknown) {
-        console.error('Email verification error:', err);
-        const error = err as { response?: { data?: { error?: { message?: string } } } };
+        // The API client rejects with a plain { message, code, status } object
+        const error = err as { message?: string };
         setStatus('error');
         setErrorMessage(
-          error.response?.data?.error?.message ||
+          error.message ||
             'An error occurred during verification. The link may have expired.'
         );
       }
@@ -61,7 +66,7 @@ function VerifyEmailContent() {
     setResendSuccess(false);
 
     try {
-      const response = await authApi.resendVerification();
+      const response = await authApi.resendVerification(email.trim());
 
       if (response.success) {
         setResendSuccess(true);
@@ -69,12 +74,7 @@ function VerifyEmailContent() {
         alert(response.error?.message || 'Failed to resend verification email.');
       }
     } catch (err: unknown) {
-      console.error('Resend verification error:', err);
-      const error = err as { response?: { data?: { error?: { message?: string } } } };
-      alert(
-        error.response?.data?.error?.message ||
-          'An error occurred. Please try again.'
-      );
+      alert(errorWithWait(err, 'An error occurred. Please try again.'));
     } finally {
       setIsResending(false);
     }
@@ -190,13 +190,23 @@ function VerifyEmailContent() {
 
             {resendSuccess && (
               <Alert variant="success" className="mb-6">
-                A new verification email has been sent to your inbox.
+                If an unverified account exists for that address, we&apos;ve sent it a new verification
+                link.
               </Alert>
             )}
 
             <div className="space-y-3">
+              <input
+                type="email"
+                aria-label="Email address"
+                placeholder="you@example.com"
+                value={email}
+                onChange={(e) => setTypedEmail(e.target.value)}
+                className="w-full h-12 px-4 rounded-lg border-2 border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 text-gray-900 dark:text-white"
+              />
               <Button
                 size="lg"
+                disabled={!email.trim()}
                 onClick={handleResendVerification}
                 isLoading={isResending}
                 className="w-full h-12 bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-600 hover:to-amber-600 text-white font-semibold shadow-lg shadow-orange-500/30 hover:shadow-xl hover:shadow-orange-500/40 transition-all duration-300"

@@ -107,7 +107,7 @@ export function FinalCTA() {
             <ArrowRightIcon className="h-5 w-5 transition-transform group-hover:translate-x-1" />
           </Link>
           <Link
-            href="#pricing"
+            href="/#pricing"
             className="inline-flex items-center gap-2 rounded-xl border-2 border-white/30 px-8 py-4 text-lg font-bold text-white backdrop-blur-sm transition-all hover:border-white/50 hover:bg-white/10"
           >
             View Pricing

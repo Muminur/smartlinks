@@ -69,7 +69,7 @@ jest.mock('@/lib/accessibility', () => ({
 // Mock dynamic imports (modals/dialogs)
 jest.mock('next/dynamic', () => ({
   __esModule: true,
-  default: (fn: () => Promise<{ default: React.ComponentType }>) => {
+  default: () => {
     const Component = () => <div>Mocked Dynamic Component</div>;
     return Component;
   },
@@ -170,130 +170,80 @@ describe('Links Page - Navigation Behavior', () => {
     mockBulkAddTags.mockResolvedValue(undefined);
     mockToggleLinkStatus.mockResolvedValue(mockLink);
 
-    // Mock window.location.href setter
-    // @ts-expect-error - mocking window.location
-    delete window.location;
-    window.location = {
+    // Replace window.location so that an href assignment would be observable
+    const mutableWindow = window as unknown as { location?: Location };
+    delete mutableWindow.location;
+    mutableWindow.location = {
       ...originalWindowLocation,
       href: 'http://localhost:3000/dashboard/links',
-    } as Location;
+      reload: jest.fn(),
+    };
   });
 
   afterAll(() => {
     // Restore original window.location
-    window.location = originalWindowLocation;
+    (window as unknown as { location: Location }).location = originalWindowLocation;
   });
 
-  it('should NOT use window.location.href for internal navigation to analytics', async () => {
+  /** Renders the real page and picks "Analytics" from the link's row menu */
+  async function viewAnalyticsFromRowMenu() {
     const user = userEvent.setup();
 
-    // Render the component
     render(
       <QueryClientProvider client={queryClient}>
         <LinksPage />
       </QueryClientProvider>
     );
 
-    // Wait for the component to load data
-    await waitFor(() => {
-      expect(mockGetLinks).toHaveBeenCalled();
-    });
+    await user.click(await screen.findByRole('button', { name: /open menu/i }));
+    await user.click(await screen.findByRole('menuitem', { name: /analytics/i }));
+  }
 
-    // Find and click the analytics action (this would typically be in an action menu)
-    // Since the component uses LinksTable and passes handleViewAnalytics, we need to simulate
-    // that the table triggers the analytics navigation
-
-    // The handleViewAnalytics function in the component uses window.location.href (line 139)
-    // This is what we're testing - it SHOULD use router.push instead
-
-    // Simulate what happens when handleViewAnalytics is called
-    const handleViewAnalytics = (link: Link) => {
-      // This is the CURRENT implementation (using window.location.href)
-      // window.location.href = `/dashboard/analytics/${link._id}`;
-
-      // This is what it SHOULD be doing:
-      // router.push(`/dashboard/analytics/${link._id}`);
-
-      // For testing purposes, we call the function directly
-      window.location.href = `/dashboard/analytics/${link._id}`;
-    };
-
-    // Capture the initial href
+  it('should NOT use window.location.href for internal navigation to analytics', async () => {
     const initialHref = window.location.href;
 
-    // Call the function
-    handleViewAnalytics(mockLink);
+    await viewAnalyticsFromRowMenu();
 
-    // TEST ASSERTION: window.location.href should NOT be used for internal routes
-    // This test will FAIL with current implementation, documenting the issue
+    expect(mockPush).toHaveBeenCalledWith('/dashboard/analytics/link-123');
     expect(window.location.href).toBe(initialHref);
-
-    // This assertion would pass once the code is fixed to use router.push
-    // expect(mockPush).toHaveBeenCalledWith(`/dashboard/analytics/${mockLink._id}`);
   });
 
   it('should use router.push for internal navigation (ideal behavior)', async () => {
-    // This test demonstrates the CORRECT behavior we want
+    await viewAnalyticsFromRowMenu();
 
-    // Mock the fixed version of handleViewAnalytics
-    const handleViewAnalyticsFixed = (link: Link, router: { push: (url: string) => void }) => {
-      // Use router.push instead of window.location.href
-      router.push(`/dashboard/analytics/${link._id}`);
-    };
-
-    const mockRouter = { push: mockPush };
-
-    // Call the fixed version
-    handleViewAnalyticsFixed(mockLink, mockRouter);
-
-    // ASSERTION: router.push should be called with the analytics URL
     expect(mockPush).toHaveBeenCalledWith(`/dashboard/analytics/${mockLink._id}`);
     expect(mockPush).toHaveBeenCalledTimes(1);
   });
 
-  it('should maintain SPA behavior with client-side routing', () => {
-    // This test documents that client-side routing prevents full page reloads
+  it('should maintain SPA behavior with client-side routing', async () => {
+    const locationBefore = window.location;
 
-    const initialHref = window.location.href;
+    await viewAnalyticsFromRowMenu();
 
-    // Simulate router.push (client-side navigation)
-    mockPush(`/dashboard/analytics/${mockLink._id}`);
-
-    // With router.push, the href should NOT change (SPA behavior)
-    expect(window.location.href).toBe(initialHref);
-
-    // The router handled the navigation without a reload
-    expect(mockPush).toHaveBeenCalled();
+    // Same document: location was neither replaced nor reassigned
+    expect(window.location).toBe(locationBefore);
+    expect(window.location.href).toBe('http://localhost:3000/dashboard/links');
   });
 
-  it('should NOT trigger full page reload on navigation', () => {
-    // Mock page reload detection
-    const reloadSpy = jest.spyOn(window.location, 'reload');
+  it('should NOT trigger full page reload on navigation', async () => {
+    await viewAnalyticsFromRowMenu();
 
-    // Use router.push (correct behavior)
-    mockPush(`/dashboard/analytics/${mockLink._id}`);
+    expect(window.location.reload).not.toHaveBeenCalled();
+  });
 
-    // Should NOT trigger reload
-    expect(reloadSpy).not.toHaveBeenCalled();
+  it('should open Import/Export from the ?import=1 deep link and clear the parameter', async () => {
+    const replace = jest.fn();
+    mockUseRouter.mockReturnValue({ push: mockPush, replace });
+    mockUseSearchParams.mockReturnValue(new URLSearchParams('import=1'));
 
-    reloadSpy.mockRestore();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <LinksPage />
+      </QueryClientProvider>
+    );
+
+    await waitFor(() => {
+      expect(replace).toHaveBeenCalledWith('/dashboard/links', { scroll: false });
+    });
   });
 });
-
-/**
- * Test Summary:
- *
- * Current Issue:
- * - handleViewAnalytics (line 137-140 in page.tsx) uses window.location.href
- * - This causes a full page reload, losing SPA benefits
- *
- * Expected Fix:
- * - Replace window.location.href with router.push()
- * - Example: router.push(`/dashboard/analytics/${link._id}`)
- *
- * Benefits of router.push:
- * - No page reload (maintains state)
- * - Faster navigation (client-side)
- * - Better UX (no flash/flicker)
- * - Preserves Next.js optimizations (prefetching, etc.)
- */

@@ -95,7 +95,7 @@ export function LinkPreview({
             <div className="flex items-center gap-2">
               <TrendingUp className="h-4 w-4 text-muted-foreground" />
               <span className="text-2xl font-bold">
-                {formatNumber(link.uniqueClicks)}
+                {formatNumber(link.uniqueClicks ?? 0)}
               </span>
             </div>
           </div>

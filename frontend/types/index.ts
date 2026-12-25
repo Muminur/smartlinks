@@ -4,7 +4,8 @@ export interface User {
   email: string;
   name: string;
   avatar?: string;
-  role?: 'user' | 'admin' | 'superadmin';
+  role?: 'user' | 'admin';
+  emailVerified?: boolean;
   plan: {
     type: 'free' | 'pro' | 'business' | 'enterprise';
     startDate: string;
@@ -26,10 +27,12 @@ export interface Link {
   description?: string;
   favicon?: string;
   clicks: number;
-  uniqueClicks: number;
+  /** Not sent by the current backend */
+  uniqueClicks?: number;
   userId: string;
   isActive: boolean;
-  isPasswordProtected: boolean;
+  /** Not sent by the current backend */
+  isPasswordProtected?: boolean;
   password?: string;
   tags?: string[];
   expiresAt?: string;
@@ -60,7 +63,6 @@ export interface CreateLinkData {
   expiresAt?: string;
   maxClicks?: number;
   password?: string;
-  generateQR?: boolean;
 }
 
 export interface UpdateLinkData {
@@ -68,19 +70,30 @@ export interface UpdateLinkData {
   description?: string;
   tags?: string[];
   isActive?: boolean;
-  expiresAt?: string;
-  maxClicks?: number;
-  password?: string;
+  /** null removes the expiry */
+  expiresAt?: string | null;
+  /** null removes the limit */
+  maxClicks?: number | null;
 }
 
 export interface LinkFilters {
   search?: string;
-  status?: 'all' | 'active' | 'expired' | 'disabled';
+  status?: 'all' | 'active' | 'disabled';
   tags?: string[];
   sortBy?: 'createdAt' | 'clicks' | 'title' | 'updatedAt';
   sortOrder?: 'asc' | 'desc';
-  startDate?: string;
-  endDate?: string;
+}
+
+/** Response of the /batch/links/* endpoints (HTTP 200 even when some items fail) */
+export interface BatchResult {
+  total: number;
+  succeeded: number;
+  failed: number;
+  results: Array<{
+    linkId: string;
+    success: boolean;
+    error?: { code: string; message: string };
+  }>;
 }
 
 export interface PaginatedResponse<T> {

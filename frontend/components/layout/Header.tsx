@@ -2,6 +2,7 @@
 
 import { useRouter } from 'next/navigation';
 import {
+  Menu,
   Search,
   Moon,
   Sun,
@@ -9,9 +10,9 @@ import {
   User,
   Settings,
   CreditCard,
-  HelpCircle,
   LogOut,
 } from 'lucide-react';
+import { signOut } from '@/lib/sign-out';
 import { useAuthStore } from '@/stores/auth-store';
 import { useUIStore } from '@/stores/ui-store';
 import { Button } from '@/components/ui/Button';
@@ -31,13 +32,20 @@ import { NotificationCenter } from './NotificationCenter';
 import { getShortcutDisplay } from '@/hooks/useKeyboardShortcuts';
 import { KEYBOARD_SHORTCUTS } from '@/lib/constants/shortcuts';
 
-export function Header() {
+interface HeaderProps {
+  /** The navigation drawer below `lg` */
+  menuOpen?: boolean;
+  onMenuOpen?: () => void;
+  menuButtonRef?: React.Ref<HTMLButtonElement>;
+}
+
+export function Header({ menuOpen = false, onMenuOpen, menuButtonRef }: HeaderProps) {
   const router = useRouter();
-  const { user, logout } = useAuthStore();
+  const { user } = useAuthStore();
   const { theme, setTheme, setCommandPaletteOpen } = useUIStore();
 
   const handleLogout = () => {
-    logout();
+    signOut();
     router.push('/login');
   };
 
@@ -56,8 +64,21 @@ export function Header() {
   return (
     <header role="banner" className="sticky top-0 z-30 border-b border-border bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
       <div className="flex h-16 items-center justify-between px-4 sm:px-6 lg:px-8">
+        <Button
+          ref={menuButtonRef}
+          variant="ghost"
+          size="icon"
+          className="-ml-2 mr-1 shrink-0 lg:hidden"
+          onClick={onMenuOpen}
+          aria-label="Open menu"
+          aria-expanded={menuOpen}
+          aria-controls="dashboard-sidebar"
+        >
+          <Menu className="h-5 w-5" />
+        </Button>
+
         {/* Left: Breadcrumb */}
-        <div className="flex-1">
+        <div className="min-w-0 flex-1">
           <div className="hidden md:block">
             <Breadcrumb />
           </div>
@@ -67,7 +88,7 @@ export function Header() {
         </div>
 
         {/* Right: Actions */}
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-2">
           {/* Search Button */}
           <Button
             variant="outline"
@@ -172,14 +193,6 @@ export function Header() {
               >
                 <CreditCard className="mr-2 h-4 w-4" />
                 <span>Billing</span>
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                onClick={() => router.push('/help')}
-                className="hover:bg-orange-50 dark:hover:bg-orange-950/30 hover:text-orange-600 dark:hover:text-orange-400"
-              >
-                <HelpCircle className="mr-2 h-4 w-4" />
-                <span>Help & Support</span>
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem

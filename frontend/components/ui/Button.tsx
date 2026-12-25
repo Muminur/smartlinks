@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Slot } from '@radix-ui/react-slot';
+import { Slot, Slottable } from '@radix-ui/react-slot';
 import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from '@/lib/utils';
 import { Loader2 } from 'lucide-react';
@@ -46,13 +46,19 @@ const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
     const Comp = asChild ? Slot : 'button';
     return (
       <Comp
-        className={cn(buttonVariants({ variant, size, className }))}
+        className={cn(
+          buttonVariants({ variant, size, className }),
+          // A child such as a link has no :disabled state of its own
+          asChild && (disabled || isLoading) && 'pointer-events-none opacity-50'
+        )}
         ref={ref}
         disabled={disabled || isLoading}
+        {...(asChild && (disabled || isLoading) && { 'aria-disabled': true, tabIndex: -1 })}
         {...props}
       >
         {isLoading && <Loader2 className="animate-spin" />}
-        {children}
+        {/* Slot needs to know which of its children is the element to render */}
+        {asChild ? <Slottable>{children}</Slottable> : children}
       </Comp>
     );
   }

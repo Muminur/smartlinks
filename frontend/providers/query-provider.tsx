@@ -3,6 +3,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ReactQueryDevtools } from '@tanstack/react-query-devtools';
 import { useState } from 'react';
+import { shouldRetryQuery } from '@/lib/query-retry';
 
 export function QueryProvider({ children }: { children: React.ReactNode }) {
   const [queryClient] = useState(
@@ -14,8 +15,8 @@ export function QueryProvider({ children }: { children: React.ReactNode }) {
             staleTime: 5 * 60 * 1000,
             // Cache time: 10 minutes
             gcTime: 10 * 60 * 1000,
-            // Retry failed requests 3 times
-            retry: 3,
+            // Network errors and 5xx only, never 4xx
+            retry: shouldRetryQuery,
             // Retry delay increases exponentially
             retryDelay: (attemptIndex) =>
               Math.min(1000 * 2 ** attemptIndex, 30000),
@@ -27,8 +28,8 @@ export function QueryProvider({ children }: { children: React.ReactNode }) {
             refetchOnMount: true,
           },
           mutations: {
-            // Retry failed mutations once
-            retry: 1,
+            // Never repeat a mutation: it could create or charge twice
+            retry: false,
             // Error handling
             onError: (error) => {
               console.error('Mutation error:', error);
@@ -41,7 +42,9 @@ export function QueryProvider({ children }: { children: React.ReactNode }) {
   return (
     <QueryClientProvider client={queryClient}>
       {children}
-      {process.env.NODE_ENV === 'development' && (
+      {/* Opt-in: its button covers the create-link button of the dashboard */}
+      {process.env.NODE_ENV !== 'production' &&
+        process.env.NEXT_PUBLIC_ENABLE_QUERY_DEVTOOLS === 'true' && (
         <ReactQueryDevtools initialIsOpen={false} position="bottom" />
       )}
     </QueryClientProvider>

@@ -7,16 +7,16 @@ import { Input } from '@/components/ui/Input';
 import { Button } from '@/components/ui/Button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ExternalLink, Search, ArrowUpDown, ArrowUp, ArrowDown } from 'lucide-react';
-import { API_ENDPOINTS } from '@/lib/constants';
-import api from '@/lib/axios';
-import type { DateRange, ReferrerData } from '@/types/analytics';
+import { errorWithWait } from '@/lib/utils/format-wait';
+import { getReferrerAnalytics } from '@/lib/api/analytics';
+import type { DateRange } from '@/types/analytics';
 
 interface ReferrerTableProps {
   linkId: string;
   dateRange: DateRange;
 }
 
-type SortField = 'referrer' | 'clicks' | 'percentage' | 'bounceRate';
+type SortField = 'referrer' | 'clicks' | 'percentage';
 type SortDirection = 'asc' | 'desc';
 
 // Extract SortIcon component outside render to avoid recreation on every render
@@ -36,36 +36,21 @@ export default function ReferrerTable({ linkId, dateRange }: ReferrerTableProps)
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 10;
 
-  const { data, isLoading, error } = useQuery<{
-    success: boolean;
-    data: { topReferrers?: ReferrerData[] };
-  }>({
+  const { data, isLoading, error } = useQuery({
     queryKey: ['analytics-referrers', linkId, dateRange],
-    queryFn: async () => {
-      const params = {
-        startDate: dateRange.start.toISOString(),
-        endDate: dateRange.end.toISOString(),
-      };
-
-      const endpoint =
-        linkId === 'all'
-          ? API_ENDPOINTS.ANALYTICS.USER
-          : API_ENDPOINTS.ANALYTICS.REFERRERS(linkId);
-
-      const response = await api.get(endpoint, { params });
-      return response.data;
-    },
+    queryFn: () => getReferrerAnalytics(linkId, dateRange),
   });
 
-  // Transform referrer data from backend format
-  const referrerData = data?.data?.topReferrers?.map(r => ({
-    referrer: r.referrer || r._id || 'Direct',
-    domain: r.domain || (r.referrer ? new URL(r.referrer).hostname : 'Direct'),
-    clicks: r.clicks || r.count || 0,
-    percentage: r.percentage || 0,
-    bounceRate: r.bounceRate,
-    avgTimeOnSite: r.avgTimeOnSite,
-  })) || [];
+  const referrerData = useMemo(
+    () =>
+      data?.topReferrers.map((r) => ({
+        referrer: r.domain || 'Direct',
+        type: r.type || 'direct',
+        clicks: r.clicks,
+        percentage: r.percentage,
+      })) ?? [],
+    [data]
+  );
 
   const filteredAndSortedData = useMemo(() => {
     if (!referrerData || referrerData.length === 0) return [];
@@ -75,8 +60,7 @@ export default function ReferrerTable({ linkId, dateRange }: ReferrerTableProps)
     // Apply search filter
     if (search) {
       filtered = filtered.filter((item) =>
-        item.referrer.toLowerCase().includes(search.toLowerCase()) ||
-        item.domain.toLowerCase().includes(search.toLowerCase())
+        item.referrer.toLowerCase().includes(search.toLowerCase())
       );
     }
 
@@ -115,7 +99,9 @@ export default function ReferrerTable({ linkId, dateRange }: ReferrerTableProps)
     return (
       <Card>
         <CardContent className="p-6">
-          <p className="text-sm text-red-500">Failed to load referrer data</p>
+          <p role="alert" className="text-sm text-red-500">
+            {errorWithWait(error, 'Failed to load referrer data')}
+          </p>
         </CardContent>
       </Card>
     );
@@ -124,12 +110,12 @@ export default function ReferrerTable({ linkId, dateRange }: ReferrerTableProps)
   return (
     <Card>
       <CardHeader>
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <ExternalLink className="h-5 w-5 text-muted-foreground" />
             <CardTitle>Referrer Statistics</CardTitle>
           </div>
-          <div className="relative w-64">
+          <div className="relative w-full sm:w-64">
             <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
             <Input
               placeholder="Search referrers..."
@@ -186,18 +172,6 @@ export default function ReferrerTable({ linkId, dateRange }: ReferrerTableProps)
                         <SortIcon field="percentage" sortField={sortField} sortDirection={sortDirection} />
                       </Button>
                     </th>
-                    <th className="text-right p-3">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => handleSort('bounceRate')}
-                        className="h-8 gap-1"
-                      >
-                        Bounce Rate
-                        <SortIcon field="bounceRate" sortField={sortField} sortDirection={sortDirection} />
-                      </Button>
-                    </th>
-                    <th className="text-right p-3">Avg Time</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -205,9 +179,9 @@ export default function ReferrerTable({ linkId, dateRange }: ReferrerTableProps)
                     <tr key={index} className="border-b hover:bg-muted/50 transition-colors">
                       <td className="p-3">
                         <div className="flex flex-col">
-                          <span className="font-medium">{referrer.domain}</span>
-                          <span className="text-xs text-muted-foreground truncate max-w-md">
-                            {referrer.referrer}
+                          <span className="font-medium">{referrer.referrer}</span>
+                          <span className="text-xs capitalize text-muted-foreground">
+                            {referrer.type}
                           </span>
                         </div>
                       </td>
@@ -216,12 +190,6 @@ export default function ReferrerTable({ linkId, dateRange }: ReferrerTableProps)
                       </td>
                       <td className="text-right p-3">
                         {referrer.percentage.toFixed(1)}%
-                      </td>
-                      <td className="text-right p-3">
-                        {referrer.bounceRate ? `${referrer.bounceRate.toFixed(1)}%` : 'N/A'}
-                      </td>
-                      <td className="text-right p-3">
-                        {referrer.avgTimeOnSite ? `${Math.round(referrer.avgTimeOnSite)}s` : 'N/A'}
                       </td>
                     </tr>
                   ))}

@@ -24,12 +24,14 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Badge } from '@/components/ui/badge';
 import { getLinks } from '@/lib/api/links';
+import { useDeleteLink } from '@/hooks/useLinks';
 import type { Link as LinkType } from '@/types';
 
 interface LinkItem {
   id: string;
   slug: string;
   originalUrl: string;
+  shortUrl?: string;
   clicks: number;
   createdAt: Date;
   isActive: boolean;
@@ -53,7 +55,6 @@ export function RecentLinks({ links: propLinks, loading: propLoading = false }: 
     queryFn: () => getLinks({ page: 1, limit: 4, sortBy: 'createdAt', sortOrder: 'desc' }),
     enabled: !propLinks, // Only fetch if no links prop provided
     staleTime: 30000, // 30 seconds
-    retry: 2,
   });
 
   // Transform fetched links to LinkItem format
@@ -62,6 +63,7 @@ export function RecentLinks({ links: propLinks, loading: propLoading = false }: 
         id: link._id,
         slug: link.slug,
         originalUrl: link.originalUrl,
+        shortUrl: link.shortUrl,
         clicks: link.clicks,
         createdAt: new Date(link.createdAt),
         isActive: link.isActive,
@@ -72,8 +74,15 @@ export function RecentLinks({ links: propLinks, loading: propLoading = false }: 
   const links = propLinks || transformedLinks;
   const loading = propLoading || isFetching;
 
-  const handleCopy = async (slug: string, id: string) => {
-    const shortUrl = `${window.location.origin}/${slug}`;
+  const deleteMutation = useDeleteLink();
+
+  const handleDelete = (link: LinkItem) => {
+    if (confirm(`Are you sure you want to delete the link "${link.slug}"?`)) {
+      deleteMutation.mutate(link.id);
+    }
+  };
+
+  const handleCopy = async ({ slug, id, shortUrl = `${window.location.origin}/${slug}` }: LinkItem) => {
     await navigator.clipboard.writeText(shortUrl);
     setCopiedId(id);
     setTimeout(() => setCopiedId(null), 2000);
@@ -81,7 +90,7 @@ export function RecentLinks({ links: propLinks, loading: propLoading = false }: 
 
   return (
     <Card>
-      <CardHeader className="flex flex-row items-center justify-between">
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
         <CardTitle>Recent Links</CardTitle>
         <Link href="/dashboard/links">
           <Button variant="ghost" size="sm">
@@ -159,7 +168,7 @@ export function RecentLinks({ links: propLinks, loading: propLoading = false }: 
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end">
                         <DropdownMenuItem
-                          onClick={() => handleCopy(link.slug, link.id)}
+                          onClick={() => handleCopy(link)}
                         >
                           <Copy className="mr-2 h-4 w-4" />
                           {copiedId === link.id ? 'Copied!' : 'Copy Link'}
@@ -171,13 +180,15 @@ export function RecentLinks({ links: propLinks, loading: propLoading = false }: 
                           </Link>
                         </DropdownMenuItem>
                         <DropdownMenuItem asChild>
-                          <Link href={`/dashboard/links/${link.id}/edit`}>
+                          <Link href={`/dashboard/links?edit=${link.id}`}>
                             <Edit className="mr-2 h-4 w-4" />
                             Edit Link
                           </Link>
                         </DropdownMenuItem>
                         <DropdownMenuSeparator />
-                        <DropdownMenuItem className="text-red-600 focus:bg-red-100 focus:text-red-700 dark:text-red-400 dark:focus:bg-red-950">
+                        <DropdownMenuItem
+                          onClick={() => handleDelete(link)}
+                          className="text-red-600 focus:bg-red-100 focus:text-red-700 dark:text-red-400 dark:focus:bg-red-950">
                           <Trash2 className="mr-2 h-4 w-4" />
                           Delete Link
                         </DropdownMenuItem>

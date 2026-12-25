@@ -38,6 +38,22 @@ interface DomainAnalyticsProps {
   endDate?: Date;
 }
 
+// Custom tooltip component
+const CustomTooltip = ({ active, payload }: { active?: boolean; payload?: unknown[] }) => {
+  if (active && payload && payload.length) {
+    const data = payload[0] as { value: number; payload: { date: string } };
+    return (
+      <div className="rounded-lg border border-orange-500/20 bg-white/95 p-3 shadow-lg backdrop-blur-sm dark:bg-gray-900/95">
+        <p className="text-sm font-medium">{data.payload.date}</p>
+        <p className="text-lg font-bold text-orange-600">
+          {data.value.toLocaleString()} clicks
+        </p>
+      </div>
+    );
+  }
+  return null;
+};
+
 export function DomainAnalytics({ domain, startDate, endDate }: DomainAnalyticsProps) {
   const { data: analytics, isLoading, error } = useDomainAnalytics(
     domain._id,
@@ -50,7 +66,7 @@ export function DomainAnalytics({ domain, startDate, endDate }: DomainAnalyticsP
   if (isLoading) {
     return (
       <div className="space-y-6">
-        <div className="grid gap-4 md:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           {[...Array(3)].map((_, i) => (
             <Card key={i}>
               <CardContent className="pt-6">
@@ -96,26 +112,10 @@ export function DomainAnalytics({ domain, startDate, endDate }: DomainAnalyticsP
     clicks: item.count,
   }));
 
-  // Custom tooltip component
-  const CustomTooltip = ({ active, payload }: { active?: boolean; payload?: unknown[] }) => {
-    if (active && payload && payload.length) {
-      const data = payload[0] as { value: number; payload: { date: string } };
-      return (
-        <div className="rounded-lg border border-orange-500/20 bg-white/95 p-3 shadow-lg backdrop-blur-sm dark:bg-gray-900/95">
-          <p className="text-sm font-medium">{data.payload.date}</p>
-          <p className="text-lg font-bold text-orange-600">
-            {data.value.toLocaleString()} clicks
-          </p>
-        </div>
-      );
-    }
-    return null;
-  };
-
   return (
     <div className="space-y-6">
       {/* Stats Cards */}
-      <div className="grid gap-4 md:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
         <Card className="border-orange-500/20 bg-gradient-to-br from-orange-500/5 to-orange-500/10 hover:shadow-lg transition-all duration-300">
           <CardContent className="pt-6">
             <div className="flex items-center justify-between">
@@ -292,7 +292,7 @@ export function DomainAnalytics({ domain, startDate, endDate }: DomainAnalyticsP
                   <p>Traffic source data not available</p>
                 </div>
               ) : (
-                <div className="grid gap-6 md:grid-cols-2">
+                <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
                   {/* Referrers */}
                   {analytics.referrers && analytics.referrers.length > 0 && (
                     <div className="space-y-4">

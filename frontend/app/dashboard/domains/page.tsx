@@ -13,7 +13,6 @@ import {
   MoreVertical,
   Trash2,
   Settings,
-  Star,
   BarChart3,
   BookOpen,
 } from 'lucide-react';
@@ -36,9 +35,10 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { DomainTransferNote } from '@/components/domains/DomainTransferNote';
 import { AddDomainWizard } from '@/components/domains/AddDomainWizard';
 import { VerificationStatus } from '@/components/domains/VerificationStatus';
-import { useDomains, useDeleteDomain, useSetDefaultDomain } from '@/hooks/useDomains';
+import { useDomains, useDeleteDomain } from '@/hooks/useDomains';
 import type { Domain } from '@/lib/api/domains';
 import { toast } from 'sonner';
 import { announceToScreenReader } from '@/lib/accessibility';
@@ -64,7 +64,6 @@ export default function DomainsPage() {
 
   // Mutations
   const deleteMutation = useDeleteDomain();
-  const setDefaultMutation = useSetDefaultDomain();
 
   // Show error toast
   React.useEffect(() => {
@@ -105,10 +104,6 @@ export default function DomainsPage() {
     deleteMutation.mutate(domain._id);
   };
 
-  const handleSetDefault = async (domain: Domain) => {
-    setDefaultMutation.mutate(domain._id);
-  };
-
   const getStatusBadge = (status: Domain['status']) => {
     const variants: Record<Domain['status'], { variant: 'default' | 'secondary' | 'outline'; icon: React.ReactNode; className: string }> = {
       verified: {
@@ -121,20 +116,10 @@ export default function DomainsPage() {
         icon: <Clock className="h-3 w-3" />,
         className: 'bg-yellow-500/10 text-yellow-600 border-yellow-500/20 dark:bg-yellow-500/20 dark:text-yellow-400',
       },
-      active: {
-        variant: 'default',
-        icon: <Shield className="h-3 w-3" />,
-        className: 'bg-blue-500/10 text-blue-600 border-blue-500/20 dark:bg-blue-500/20 dark:text-blue-400',
-      },
       inactive: {
         variant: 'outline',
         icon: <AlertCircle className="h-3 w-3" />,
         className: 'bg-gray-500/10 text-gray-600 border-gray-500/20 dark:bg-gray-500/20 dark:text-gray-400',
-      },
-      failed: {
-        variant: 'outline',
-        icon: <AlertCircle className="h-3 w-3" />,
-        className: 'bg-red-500/10 text-red-600 border-red-500/20 dark:bg-red-500/20 dark:text-red-400',
       },
     };
 
@@ -215,7 +200,7 @@ export default function DomainsPage() {
 
       {/* Stats Cards */}
       {data && !error && (
-        <div className="grid gap-4 md:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
           <Card className="border-purple-500/20 bg-gradient-to-br from-purple-500/5 to-purple-500/10 hover:shadow-lg transition-all duration-300">
             <CardContent className="pt-6">
               <div className="flex items-center justify-between">
@@ -237,7 +222,7 @@ export default function DomainsPage() {
                 </div>
               </div>
               <div className="mt-2 text-3xl font-bold">
-                {data.data.filter((d) => d.status === 'verified' || d.status === 'active').length}
+                {data.data.filter((d) => d.status === 'verified').length}
               </div>
             </CardContent>
           </Card>
@@ -285,8 +270,8 @@ export default function DomainsPage() {
                 className="pl-10"
               />
             </div>
-            <div className="flex gap-2">
-              {(['all', 'verified', 'pending', 'active', 'inactive', 'failed'] as const).map(
+            <div className="flex flex-wrap gap-2">
+              {(['all', 'verified', 'pending', 'inactive'] as const).map(
                 (status) => (
                   <Button
                     key={status}
@@ -348,9 +333,6 @@ export default function DomainsPage() {
                       <div className="flex items-center gap-2">
                         <Globe className="h-4 w-4 text-muted-foreground" />
                         <span className="font-medium">{domain.domain}</span>
-                        {domain.isDefault && (
-                          <Star className="h-4 w-4 fill-yellow-500 text-yellow-500" />
-                        )}
                       </div>
                     </TableCell>
                     <TableCell>{getStatusBadge(domain.status)}</TableCell>
@@ -391,12 +373,6 @@ export default function DomainsPage() {
                               <DropdownMenuSeparator />
                             </>
                           )}
-                          {!domain.isDefault && domain.status === 'verified' && (
-                            <DropdownMenuItem onClick={() => handleSetDefault(domain)}>
-                              <Star className="mr-2 h-4 w-4" />
-                              Set as Default
-                            </DropdownMenuItem>
-                          )}
                           <DropdownMenuItem
                             onClick={() => router.push(`/dashboard/domains/${domain._id}/analytics`)}
                           >
@@ -425,6 +401,8 @@ export default function DomainsPage() {
           )}
         </CardContent>
       </Card>
+
+      <DomainTransferNote />
 
       {/* Modals */}
       <AddDomainWizard

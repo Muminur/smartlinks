@@ -6,15 +6,15 @@ import { Skeleton } from '@/components/ui/skeleton';
 import {
   MousePointerClick,
   Users,
-  TrendingUp,
   Globe,
-  Clock,
-  Timer
+  Smartphone,
+  AppWindow,
+  Link2,
 } from 'lucide-react';
-import { API_ENDPOINTS } from '@/lib/constants';
-import api from '@/lib/axios';
-import type { DateRange, AnalyticsSummary } from '@/types/analytics';
-import { cn } from '@/lib/utils';
+import { isAccountAnalyticsTimeout } from '@/lib/query-retry';
+import { errorWithWait } from '@/lib/utils/format-wait';
+import { getLinkSummary, getUserAnalytics } from '@/lib/api/analytics';
+import type { DateRange } from '@/types/analytics';
 
 interface OverviewCardsProps {
   linkId: string;
@@ -24,13 +24,12 @@ interface OverviewCardsProps {
 interface MetricCardProps {
   title: string;
   value: string | number;
-  change?: number;
   icon: React.ReactNode;
   description?: string;
   isLoading?: boolean;
 }
 
-function MetricCard({ title, value, change, icon, description, isLoading }: MetricCardProps) {
+function MetricCard({ title, value, icon, description, isLoading }: MetricCardProps) {
   if (isLoading) {
     return (
       <Card>
@@ -48,9 +47,6 @@ function MetricCard({ title, value, change, icon, description, isLoading }: Metr
     );
   }
 
-  const isPositive = change !== undefined && change >= 0;
-  const hasChange = change !== undefined && change !== 0;
-
   return (
     <Card>
       <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
@@ -60,22 +56,6 @@ function MetricCard({ title, value, change, icon, description, isLoading }: Metr
       <CardContent>
         <div className="text-2xl font-bold">{value.toLocaleString()}</div>
         <div className="flex items-center gap-2 mt-1">
-          {hasChange && (
-            <div
-              className={cn(
-                'flex items-center text-xs font-medium',
-                isPositive ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'
-              )}
-            >
-              <TrendingUp
-                className={cn(
-                  'h-3 w-3 mr-1',
-                  !isPositive && 'rotate-180'
-                )}
-              />
-              {Math.abs(change).toFixed(1)}%
-            </div>
-          )}
           {description && (
             <p className="text-xs text-muted-foreground">{description}</p>
           )}
@@ -86,90 +66,92 @@ function MetricCard({ title, value, change, icon, description, isLoading }: Metr
 }
 
 export default function OverviewCards({ linkId, dateRange }: OverviewCardsProps) {
-  const { data, isLoading, error } = useQuery<{ success: boolean; data: AnalyticsSummary }>({
+  const isAllLinks = linkId === 'all';
+  const { data, isLoading, error } = useQuery({
     queryKey: ['analytics-summary', linkId, dateRange],
     queryFn: async () => {
-      const params = {
-        startDate: dateRange.start.toISOString(),
-        endDate: dateRange.end.toISOString(),
+      if (!isAllLinks) {
+        const link = await getLinkSummary(linkId, dateRange);
+        return {
+          ...link,
+          country: link.topCountries[0],
+          device: link.topDevices[0]?.device,
+          browser: link.topBrowsers[0]?.browser,
+          extra: { title: 'Top Referrer', value: link.topReferrers[0]?.referrer || 'Direct' },
+        };
+      }
+      const user = await getUserAnalytics();
+      return {
+        ...user,
+        country: user.geoDistribution[0],
+        device: user.deviceStats[0]?.deviceType,
+        browser: user.browserStats[0]?.browser,
+        extra: { title: 'Total Links', value: user.totalLinks },
       };
-
-      const endpoint = linkId === 'all'
-        ? API_ENDPOINTS.ANALYTICS.USER
-        : API_ENDPOINTS.ANALYTICS.SUMMARY(linkId);
-
-      const response = await api.get(endpoint, { params });
-      return response.data;
     },
-    refetchInterval: 60000, // Refetch every minute
+    // Polling would repeat a query the server has just given up on
+    refetchInterval: (query) => (isAccountAnalyticsTimeout(query.state.error) ? false : 60000),
   });
 
   if (error) {
     return (
       <Card className="p-6">
-        <p className="text-sm text-red-500">Failed to load analytics summary</p>
+        <p role="alert" className="text-sm text-red-500">
+          {errorWithWait(error, 'Failed to load analytics summary')}
+        </p>
       </Card>
     );
   }
 
-  const summary = data?.data;
+  // The all-links endpoint has no date filter
+  const period = isAllLinks ? 'all time' : 'in the selected period';
 
   const metrics = [
     {
       title: 'Total Clicks',
-      value: summary?.totalClicks || 0,
-      change: summary?.changePercentage?.totalClicks,
+      value: data?.totalClicks ?? 0,
       icon: <MousePointerClick className="h-4 w-4 text-muted-foreground" />,
-      description: 'from last period',
+      description: period,
     },
     {
       title: 'Unique Visitors',
-      value: summary?.uniqueClicks || 0,
-      change: summary?.changePercentage?.uniqueClicks,
+      value: data?.uniqueVisitors ?? 0,
       icon: <Users className="h-4 w-4 text-muted-foreground" />,
-      description: 'from last period',
-    },
-    {
-      title: 'Click-Through Rate',
-      value: summary?.clickThroughRate
-        ? `${summary.clickThroughRate.toFixed(2)}%`
-        : '0%',
-      change: summary?.changePercentage?.clickThroughRate,
-      icon: <TrendingUp className="h-4 w-4 text-muted-foreground" />,
-      description: 'engagement rate',
+      description: isAllLinks ? period : 'recent visitors',
     },
     {
       title: 'Top Country',
-      value: summary?.topCountry || 'N/A',
+      value: data?.country?.country || 'N/A',
       icon: <Globe className="h-4 w-4 text-muted-foreground" />,
-      description: `${summary?.topCountryClicks || 0} clicks`,
+      description: `${data?.country?.clicks ?? 0} clicks`,
     },
     {
-      title: 'Peak Hour',
-      value: summary?.mostActiveHour !== undefined
-        ? `${summary.mostActiveHour}:00`
-        : 'N/A',
-      icon: <Clock className="h-4 w-4 text-muted-foreground" />,
-      description: 'most active time',
+      title: 'Top Device',
+      value: data?.device || 'N/A',
+      icon: <Smartphone className="h-4 w-4 text-muted-foreground" />,
+      description: period,
     },
     {
-      title: 'Avg Session',
-      value: summary?.avgSessionDuration
-        ? `${Math.round(summary.avgSessionDuration)}s`
-        : '0s',
-      icon: <Timer className="h-4 w-4 text-muted-foreground" />,
-      description: 'per visitor',
+      title: 'Top Browser',
+      value: data?.browser || 'N/A',
+      icon: <AppWindow className="h-4 w-4 text-muted-foreground" />,
+      description: period,
+    },
+    {
+      title: data?.extra.title ?? (isAllLinks ? 'Total Links' : 'Top Referrer'),
+      value: data?.extra.value ?? 'N/A',
+      icon: <Link2 className="h-4 w-4 text-muted-foreground" />,
+      description: period,
     },
   ];
 
   return (
-    <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+    <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
       {metrics.map((metric, index) => (
         <MetricCard
           key={index}
           title={metric.title}
           value={metric.value}
-          change={metric.change}
           icon={metric.icon}
           description={metric.description}
           isLoading={isLoading}
