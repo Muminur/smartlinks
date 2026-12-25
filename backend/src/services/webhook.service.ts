@@ -1,6 +1,20 @@
 import axios from 'axios';
-import { Webhook, WebhookDelivery, IWebhookDocument, WebhookEventType } from '../models/webhook.model';
+import {
+  Webhook,
+  WebhookDelivery,
+  IWebhookDocument,
+  WebhookEventType,
+  MAX_RESPONSE_EXCERPT,
+} from '../models/webhook.model';
 import { logger } from '../utils/logger';
+import { assertSafeUrl, assertSafeUrlResolved, failureReason, safeRequestConfig } from '../utils/safeHttp';
+
+const DELIVERY_TIMEOUT_MS = 30000;
+const TEST_TIMEOUT_MS = 10000;
+const MAX_RESPONSE_BYTES = 256 * 1024;
+
+// Headers a webhook owner may not set: ours, and those that frame the request
+const RESERVED_HEADER = /^(x-webhook-.*|host|connection|content-length|transfer-encoding|upgrade|expect|te|trailer|proxy-.*)$/i;
 
 interface WebhookPayload {
   event: WebhookEventType;
@@ -10,6 +24,7 @@ interface WebhookPayload {
 
 class WebhookService {
   private retryDelays = [1000, 5000, 30000]; // Retry delays in ms
+  private retryTimers = new Set<NodeJS.Timeout>();
 
   /**
    * Trigger webhooks for a specific event
@@ -37,7 +52,7 @@ class WebhookService {
         webhooks.map(webhook => this.sendWebhook(webhook, payload))
       );
     } catch (error) {
-      logger.error('Error triggering webhooks:', error);
+      logger.error(`Error triggering webhooks: ${this.errorName(error)}`);
     }
   }
 
@@ -50,33 +65,13 @@ class WebhookService {
     attempt: number = 1
   ): Promise<void> {
     const startTime = Date.now();
-    const payloadString = JSON.stringify(payload);
-    const signature = webhook.generateSignature(payloadString);
 
     try {
       // Update last triggered
       webhook.lastTriggeredAt = new Date();
-      await webhook.save();
+      await webhook.save({ validateModifiedOnly: true });
 
-      // Build headers
-      const webhookHeaders = webhook.headers as Map<string, string> | undefined;
-      const customHeaders: Record<string, string> = webhookHeaders instanceof Map
-        ? Object.fromEntries(webhookHeaders)
-        : {};
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        'X-Webhook-Signature': signature,
-        'X-Webhook-Event': payload.event,
-        'X-Webhook-Timestamp': payload.timestamp,
-        ...customHeaders,
-      };
-
-      // Send request
-      const response = await axios.post(webhook.url, payload, {
-        headers,
-        timeout: 30000, // 30 second timeout
-        validateStatus: () => true, // Don't throw on any status code
-      });
+      const response = await this.postPayload(webhook, payload, DELIVERY_TIMEOUT_MS);
 
       const duration = Date.now() - startTime;
       const success = response.status >= 200 && response.status < 300;
@@ -87,9 +82,7 @@ class WebhookService {
         event: payload.event,
         payload: payload.data,
         statusCode: response.status,
-        responseBody: typeof response.data === 'string'
-          ? response.data.slice(0, 10000)
-          : JSON.stringify(response.data).slice(0, 10000),
+        responseBody: String(response.data ?? '').slice(0, MAX_RESPONSE_EXCERPT),
         duration,
         success,
         attempt,
@@ -100,11 +93,11 @@ class WebhookService {
         logger.info(`Webhook delivered successfully: ${webhook.name} (${payload.event})`);
       } else {
         // Retry on failure
-        await this.handleFailure(webhook, payload, attempt, `HTTP ${response.status}`);
+        await this.handleFailure(webhook, payload, attempt, `HTTP_${response.status}`);
       }
     } catch (error) {
       const duration = Date.now() - startTime;
-      const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+      const errorMessage = this.describeError(error);
 
       // Log failed delivery
       await WebhookDelivery.create({
@@ -117,8 +110,61 @@ class WebhookService {
         attempt,
       });
 
-      await this.handleFailure(webhook, payload, attempt, errorMessage);
+      await this.handleFailure(webhook, payload, attempt, failureReason(error));
     }
+  }
+
+  /**
+   * Sign and POST a payload to a webhook, through the outbound request guard.
+   *
+   * The signature covers the exact body sent. The body includes the timestamp,
+   * so a receiver can reject replays by checking the age of the signed
+   * `timestamp` field.
+   */
+  private async postPayload(
+    webhook: IWebhookDocument,
+    payload: WebhookPayload,
+    timeoutMs: number
+  ): Promise<{ status: number; data: unknown }> {
+    assertSafeUrl(webhook.url);
+
+    const body = JSON.stringify(payload);
+    const customHeaders = webhook.headers instanceof Map
+      ? [...(webhook.headers as Map<string, string>)].filter(([name]) => !RESERVED_HEADER.test(name))
+      : [];
+
+    return axios.post(webhook.url, payload, {
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Webhook-Signature': webhook.generateSignature(body),
+        'X-Webhook-Event': payload.event,
+        'X-Webhook-Timestamp': payload.timestamp,
+        ...Object.fromEntries(customHeaders),
+      },
+      transformRequest: [() => body], // Send the signed bytes, not a re-serialisation
+      timeout: timeoutMs,
+      validateStatus: () => true, // Don't throw on any status code
+      ...safeRequestConfig({ totalTimeoutMs: timeoutMs, maxResponseBytes: MAX_RESPONSE_BYTES }),
+    });
+  }
+
+  /** Cancel pending retries, which are then lost. For use on shutdown. */
+  clearTimers(): void {
+    this.retryTimers.forEach((timer) => clearTimeout(timer));
+    this.retryTimers.clear();
+  }
+
+  /** For logs: database error messages can quote stored values */
+  private errorName(error: unknown): string {
+    return error instanceof Error ? error.name : 'unknown error';
+  }
+
+  private describeError(error: unknown): string {
+    if (!(error instanceof Error)) {
+      return 'Unknown error';
+    }
+    // The total timeout aborts the request, which axios reports as "canceled"
+    return (error as { code?: string }).code === 'ERR_CANCELED' ? 'Request timed out' : error.message;
   }
 
   /**
@@ -128,17 +174,22 @@ class WebhookService {
     webhook: IWebhookDocument,
     payload: WebhookPayload,
     attempt: number,
-    error: string
+    reason: string
   ): Promise<void> {
     await webhook.incrementFailure();
-    logger.warn(`Webhook delivery failed: ${webhook.name} - ${error} (attempt ${attempt})`);
+    logger.warn(`Webhook delivery failed: ${webhook.name} reason=${reason} (attempt ${attempt})`);
 
     // Retry if under max retries
     if (attempt < webhook.maxRetries) {
       const delay = this.retryDelays[attempt - 1] || this.retryDelays[this.retryDelays.length - 1];
-      setTimeout(() => {
-        this.sendWebhook(webhook, payload, attempt + 1);
+      const timer = setTimeout(() => {
+        this.retryTimers.delete(timer);
+        this.sendWebhook(webhook, payload, attempt + 1).catch((retryError) => {
+          logger.error(`Webhook retry could not be recorded: ${webhook.name} (${this.errorName(retryError)})`);
+        });
       }, delay);
+      timer.unref();
+      this.retryTimers.add(timer);
     } else {
       logger.error(`Webhook delivery failed after ${attempt} attempts: ${webhook.name}`);
     }
@@ -156,6 +207,8 @@ class WebhookService {
       headers?: Record<string, string>;
     }
   ): Promise<IWebhookDocument> {
+    await assertSafeUrlResolved(data.url);
+
     const webhook = new Webhook({
       userId,
       name: data.name,
@@ -197,6 +250,10 @@ class WebhookService {
       headers: Record<string, string>;
     }>
   ): Promise<IWebhookDocument | null> {
+    if (data.url !== undefined) {
+      await assertSafeUrlResolved(data.url);
+    }
+
     const webhook = await Webhook.findOneAndUpdate(
       { _id: webhookId, userId },
       { $set: data },
@@ -244,25 +301,8 @@ class WebhookService {
       },
     };
 
-    const payloadString = JSON.stringify(testPayload);
-    const signature = webhook.generateSignature(payloadString);
-
     try {
-      const webhookHeaders = webhook.headers as Map<string, string> | undefined;
-      const customHeaders: Record<string, string> = webhookHeaders instanceof Map
-        ? Object.fromEntries(webhookHeaders)
-        : {};
-      const response = await axios.post(webhook.url, testPayload, {
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Webhook-Signature': signature,
-          'X-Webhook-Event': testPayload.event,
-          'X-Webhook-Timestamp': testPayload.timestamp,
-          ...customHeaders,
-        },
-        timeout: 10000,
-        validateStatus: () => true,
-      });
+      const response = await this.postPayload(webhook, testPayload, TEST_TIMEOUT_MS);
 
       return {
         success: response.status >= 200 && response.status < 300,
@@ -271,7 +311,7 @@ class WebhookService {
     } catch (error) {
       return {
         success: false,
-        error: error instanceof Error ? error.message : 'Unknown error',
+        error: this.describeError(error),
       };
     }
   }

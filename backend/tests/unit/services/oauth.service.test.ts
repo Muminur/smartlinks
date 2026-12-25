@@ -1,5 +1,5 @@
 import { oauthService } from '../../../src/services/oauth.service';
-import User from '../../../src/models/user.model';
+import User, { hashToken } from '../../../src/models/user.model';
 import axios from 'axios';
 import * as jwt from 'jsonwebtoken';
 import { UnauthorizedError } from '../../../src/utils/errorHandler';
@@ -406,7 +406,11 @@ describe('OAuthService', () => {
         };
 
         (axios.post as jest.Mock).mockResolvedValue(mockTokenResponse);
-        (axios.get as jest.Mock).mockResolvedValue(mockUserResponse);
+        (axios.get as jest.Mock)
+          .mockResolvedValueOnce(mockUserResponse)
+          .mockResolvedValueOnce({
+            data: [{ email: mockUserResponse.data.email, primary: true, verified: true }],
+          });
         (User.findOne as jest.Mock).mockResolvedValue(mockUser);
         (jwt.sign as jest.Mock).mockReturnValue('token');
 
@@ -446,7 +450,11 @@ describe('OAuthService', () => {
         };
 
         (axios.post as jest.Mock).mockResolvedValue(mockTokenResponse);
-        (axios.get as jest.Mock).mockResolvedValue(mockUserResponse);
+        (axios.get as jest.Mock)
+          .mockResolvedValueOnce(mockUserResponse)
+          .mockResolvedValueOnce({
+            data: [{ email: mockUserResponse.data.email, primary: true, verified: true }],
+          });
         (User.findOne as jest.Mock).mockResolvedValue(mockUser);
         (jwt.sign as jest.Mock).mockReturnValue('token');
 
@@ -486,7 +494,11 @@ describe('OAuthService', () => {
         };
 
         (axios.post as jest.Mock).mockResolvedValue(mockTokenResponse);
-        (axios.get as jest.Mock).mockResolvedValue(mockUserResponse);
+        (axios.get as jest.Mock)
+          .mockResolvedValueOnce(mockUserResponse)
+          .mockResolvedValueOnce({
+            data: [{ email: mockUserResponse.data.email, primary: true, verified: true }],
+          });
         (User.findOne as jest.Mock).mockResolvedValue(null);
         (jwt.sign as jest.Mock).mockReturnValue('token');
 
@@ -612,7 +624,11 @@ describe('OAuthService', () => {
         };
 
         (axios.post as jest.Mock).mockResolvedValue(mockTokenResponse);
-        (axios.get as jest.Mock).mockResolvedValue(mockUserResponse);
+        (axios.get as jest.Mock)
+          .mockResolvedValueOnce(mockUserResponse)
+          .mockResolvedValueOnce({
+            data: [{ email: mockUserResponse.data.email, primary: true, verified: true }],
+          });
         (User.findOne as jest.Mock).mockResolvedValue(null);
         (jwt.sign as jest.Mock).mockReturnValue('token');
 
@@ -657,7 +673,6 @@ describe('OAuthService', () => {
         _id: new Types.ObjectId(),
         email: 'user@gmail.com',
         role: 'user',
-        refreshToken: null,
         save: jest.fn().mockResolvedValue(undefined),
       };
 
@@ -667,11 +682,26 @@ describe('OAuthService', () => {
       (jwt.sign as jest.Mock)
         .mockReturnValueOnce('access-token')
         .mockReturnValueOnce('refresh-token');
+      (hashToken as jest.Mock).mockImplementation((token: string) => `hash of ${token}`);
 
       await oauthService.handleGoogleCallback('code');
 
-      expect(mockUser.refreshToken).toBe('refresh-token');
-      expect(mockUser.save).toHaveBeenCalledTimes(2); // Once for update, once for token
+      // Stored as a hash, in a new session
+      expect(User.updateOne).toHaveBeenCalledWith(
+        { _id: mockUser._id },
+        {
+          $push: {
+            sessions: expect.objectContaining({
+              $each: [
+                expect.objectContaining({
+                  tokenHash: 'hash of refresh-token',
+                }),
+              ],
+            }),
+          },
+        }
+      );
+      expect(mockUser.save).toHaveBeenCalledTimes(1);
     });
 
     it('should update lastLogin timestamp', async () => {

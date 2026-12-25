@@ -1,6 +1,5 @@
 import Analytics from '../models/analytics.model';
 import Link from '../models/link.model';
-import { logger } from '../utils/logger';
 import mongoose from 'mongoose';
 
 interface PredictionResult {
@@ -30,53 +29,48 @@ class PredictionService {
    * Predict future clicks for a link using historical data analysis
    */
   async predictClicks(linkId: string, userId: string): Promise<PredictionResult | null> {
-    try {
-      // Verify link ownership
-      const link = await Link.findOne({ _id: linkId, userId });
-      if (!link) {
-        return null;
-      }
-
-      // Get historical click data
-      const historicalData = await this.getHistoricalData(linkId);
-      if (historicalData.length < 3) {
-        // Not enough data for prediction
-        return this.createBasicPrediction(link);
-      }
-
-      // Calculate metrics
-      const recentAverage = this.calculateRecentAverage(historicalData);
-      const trend = this.calculateTrend(historicalData);
-      const growthRate = this.calculateGrowthRate(historicalData);
-      const seasonalFactors = this.analyzeSeasonality(historicalData);
-      const factors = this.analyzeImpactFactors(link, historicalData);
-
-      // Predict future clicks
-      const predictions = this.calculatePredictions(
-        recentAverage,
-        growthRate,
-        seasonalFactors,
-        factors
-      );
-
-      // Calculate confidence score
-      const confidence = this.calculateConfidence(historicalData, predictions);
-
-      // Generate recommendations
-      const recommendations = this.generateRecommendations(trend, factors, link);
-
-      return {
-        linkId,
-        predictedClicks: predictions,
-        confidence,
-        trend,
-        factors,
-        recommendations,
-      };
-    } catch (error) {
-      logger.error('Click prediction error:', error);
-      throw error;
+    // Verify link ownership
+    const link = await Link.findOne({ _id: linkId, userId });
+    if (!link) {
+      return null;
     }
+
+    // Get historical click data
+    const historicalData = await this.getHistoricalData(linkId);
+    if (historicalData.length < 3) {
+      // Not enough data for prediction
+      return this.createBasicPrediction(link);
+    }
+
+    // Calculate metrics
+    const recentAverage = this.calculateRecentAverage(historicalData);
+    const trend = this.calculateTrend(historicalData);
+    const growthRate = this.calculateGrowthRate(historicalData);
+    const seasonalFactors = this.analyzeSeasonality(historicalData);
+    const factors = this.analyzeImpactFactors(link, historicalData);
+
+    // Predict future clicks
+    const predictions = this.calculatePredictions(
+      recentAverage,
+      growthRate,
+      seasonalFactors,
+      factors
+    );
+
+    // Calculate confidence score
+    const confidence = this.calculateConfidence(historicalData, predictions);
+
+    // Generate recommendations
+    const recommendations = this.generateRecommendations(trend, factors, link);
+
+    return {
+      linkId,
+      predictedClicks: predictions,
+      confidence,
+      trend,
+      factors,
+      recommendations,
+    };
   }
 
   /**

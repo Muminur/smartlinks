@@ -62,22 +62,17 @@ jest.mock('../src/middleware/auth.middleware', () => {
   const originalModule = jest.requireActual('../src/middleware/auth.middleware');
   return {
     ...originalModule,
-    authenticateToken: jest.fn((req, _res, next) => {
-      req.user = {
-        id: '507f1f77bcf86cd799439011',
-        email: 'test@example.com',
-        role: 'user',
-      };
-      next();
-    }),
+    // Implemented in beforeEach: resetMocks removes implementations before every test
+    authenticateToken: jest.fn(),
   };
 });
 
 import { paymentService } from '../src/services/payment.service';
 import { authService } from '../src/services/auth.service';
+import { authenticateToken } from '../src/middleware/auth.middleware';
+import { UnauthorizedError } from '../src/utils/errorHandler';
 
-// Skipping due to complex middleware mocking issues - needs investigation
-describe.skip('Payment Controller', () => {
+describe('Payment Controller', () => {
   const mockUserId = '507f1f77bcf86cd799439011';
   const mockPlanId = new Types.ObjectId().toString();
   const mockPaymentId = new Types.ObjectId().toString();
@@ -103,6 +98,14 @@ describe.skip('Payment Controller', () => {
       id: mockUserId,
       email: 'test@example.com',
       role: 'user',
+    });
+    // Same contract as the real middleware; the user is the one verifyAccessToken returns
+    (authenticateToken as jest.Mock).mockImplementation((req, _res, next) => {
+      if (!req.headers.authorization) {
+        return next(new UnauthorizedError('No token provided'));
+      }
+      req.user = authService.verifyAccessToken('valid_token');
+      next();
     });
   });
 
@@ -237,6 +240,13 @@ describe.skip('Payment Controller', () => {
     });
 
     it('should return 400 for missing refund reason', async () => {
+      // The role check comes before validation
+      (authService.verifyAccessToken as jest.Mock).mockReturnValue({
+        id: mockUserId,
+        email: 'admin@example.com',
+        role: 'admin',
+      });
+
       const response = await request(app)
         .post(`/api/payments/${mockPaymentId}/refund`)
         .set('Authorization', mockToken)

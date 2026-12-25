@@ -1,9 +1,15 @@
 import { Response } from 'express';
-import { logger } from './logger';
 
 export class AppError extends Error {
   statusCode: number;
   isOperational: boolean;
+  /** Machine-readable code for the response; defaults to the class name */
+  code?: string;
+  /**
+   * For the log line only. An error with a stable `event` name is a security event:
+   * it is logged as a warning, which can be alerted on.
+   */
+  logContext?: { event?: string; userId?: string };
 
   constructor(message: string, statusCode: number) {
     super(message);
@@ -29,6 +35,14 @@ export class UnauthorizedError extends AppError {
 export class ForbiddenError extends AppError {
   constructor(message = 'Forbidden') {
     super(message, 403);
+  }
+}
+
+export class AccountBannedError extends ForbiddenError {
+  code = 'ACCOUNT_BANNED';
+
+  constructor() {
+    super('This account has been suspended');
   }
 }
 
@@ -59,12 +73,11 @@ export const sendErrorResponse = (
     res.status(error.statusCode).json({
       success: false,
       error: {
-        code: error.constructor.name,
+        code: error.code ?? error.constructor.name,
         message: error.message,
       },
     });
   } else {
-    logger.error('Unexpected error:', error);
     res.status(statusCode).json({
       success: false,
       error: {

@@ -159,7 +159,7 @@ describe('QR Generator', () => {
         'Failed to generate QR code: QR generation failed'
       );
 
-      expect(logger.error).toHaveBeenCalled();
+      expect(logger.error).not.toHaveBeenCalled();
     });
 
     it('should handle unknown error types', async () => {
@@ -216,7 +216,7 @@ describe('QR Generator', () => {
         'Failed to generate QR code SVG: SVG generation failed'
       );
 
-      expect(logger.error).toHaveBeenCalled();
+      expect(logger.error).not.toHaveBeenCalled();
     });
   });
 
@@ -265,7 +265,7 @@ describe('QR Generator', () => {
         'Failed to generate QR code buffer: Buffer generation failed'
       );
 
-      expect(logger.error).toHaveBeenCalled();
+      expect(logger.error).not.toHaveBeenCalled();
     });
   });
 

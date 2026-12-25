@@ -1,12 +1,95 @@
 import { Request, Response, NextFunction } from 'express';
-import LinkShare from '../models/linkShare.model';
-import Link from '../models/link.model';
+import { isValidObjectId } from 'mongoose';
+import LinkShare, { ILinkShareDocument } from '../models/linkShare.model';
+import Link, { ILinkDocument } from '../models/link.model';
 import User from '../models/user.model';
 import { ApiResponse } from '../types';
-import { logger } from '../utils/logger';
-import { AuthRequest } from '../middleware/auth.middleware';
-import { NotFoundError, UnauthorizedError } from '../utils/errorHandler';
+import { AuthRequest, authenticateToken } from '../middleware/auth.middleware';
+import {
+  AppError,
+  ForbiddenError,
+  NotFoundError,
+  UnauthorizedError,
+  ValidationError,
+} from '../utils/errorHandler';
 import { config } from '../config/env';
+import { isOwnerBanned } from '../utils/linkOwner';
+import { getRequiredParam } from '../utils/requestParams';
+import { isPasswordProtected, LinkData, validateLink } from './redirect.controller';
+
+const toLinkData = async (link: ILinkDocument): Promise<LinkData> => ({
+  ...link.toObject<LinkData>({ transform: false }),
+  isOwnerBanned: await isOwnerBanned(link.userId),
+});
+
+/**
+ * Addressed shares were sent to an email address, so they are open only to an account that
+ * has proven to own its address. Anyone can register an account with someone else's.
+ */
+const hasVerifiedEmail = async (userId: string): Promise<boolean> =>
+  !!(await User.exists({ _id: userId, emailVerified: true }));
+
+/**
+ * What the recipient of a share may see of a link. A share never bypasses the link's own
+ * protection: the destination of a password-protected or blocked link is left out, and
+ * visitors have to go through the short URL. `link` must be loaded with its password.
+ */
+const describeSharedLink = async (
+  link: ILinkDocument,
+  permission: ILinkShareDocument['permission']
+): Promise<Record<string, unknown>> => {
+  const linkData = await toLinkData(link);
+  const requiresPassword = isPasswordProtected(linkData);
+  const isAvailable = !validateLink(linkData);
+  return {
+    _id: link._id,
+    slug: link.slug,
+    originalUrl: isAvailable && !requiresPassword ? link.originalUrl : undefined,
+    shortUrl: link.shortUrl,
+    title: link.title,
+    description: link.description,
+    clicks: permission === 'analytics' ? link.clicks : undefined,
+    createdAt: link.createdAt,
+    isAvailable,
+    requiresPassword,
+  };
+};
+
+/** Recipients learn the owner's display name, nothing else. `ownerId` must be populated. */
+const describeOwner = (share: ILinkShareDocument): { name?: string } => ({
+  name: (share.ownerId as unknown as { name?: string } | null)?.name,
+});
+
+/**
+ * Only public shares are open to anyone with the token. Any other share admits its owner
+ * and the user it is addressed to; without an addressee, just the owner.
+ */
+const assertMayAccessShare = async (
+  req: Request,
+  res: Response,
+  share: ILinkShareDocument
+): Promise<void> => {
+  if (share.isPublic) {
+    return;
+  }
+
+  // The route is open because of public shares, so the caller is identified here
+  await new Promise<void>((resolve, reject) => {
+    void authenticateToken(req, res, (error?: unknown) => (error ? reject(error) : resolve()));
+  });
+  const user = (req as AuthRequest).user;
+
+  const isOwner = String(share.ownerId?._id) === user?.id;
+  const isAddressee =
+    (!!share.sharedWithUserId && share.sharedWithUserId.toString() === user?.id) ||
+    (!!share.sharedWithEmail && share.sharedWithEmail === user?.email.toLowerCase());
+  if (!isOwner && !isAddressee) {
+    throw new ForbiddenError('This link was not shared with you');
+  }
+  if (!isOwner && !(await hasVerifiedEmail(user.id))) {
+    throw new ForbiddenError('Verify your email address to open links shared with you');
+  }
+};
 
 /**
  * Create a share link
@@ -20,7 +103,7 @@ export const createShareController = async (
   try {
     const authReq = req as AuthRequest;
     const userId = authReq.user?.id;
-    const { linkId, sharedWithEmail, permission, expiresAt, isPublic } = req.body;
+    const { linkId, sharedWithEmail, permission, expiresAt, isPublic } = req.body ?? {};
 
     if (!userId) {
       const response: ApiResponse = {
@@ -29,6 +112,13 @@ export const createShareController = async (
       };
       res.status(401).json(response);
       return;
+    }
+
+    if (typeof linkId !== 'string' || !isValidObjectId(linkId)) {
+      throw new ValidationError('Invalid link ID');
+    }
+    if (sharedWithEmail && typeof sharedWithEmail !== 'string') {
+      throw new ValidationError('sharedWithEmail must be a string');
     }
 
     // Verify link ownership
@@ -53,7 +143,7 @@ export const createShareController = async (
     const share = new LinkShare({
       linkId,
       ownerId: userId,
-      sharedWithEmail: sharedWithEmail?.toLowerCase(),
+      sharedWithEmail: sharedWithEmail ? sharedWithEmail.toLowerCase() : undefined,
       sharedWithUserId,
       shareToken,
       permission: permission || 'view',
@@ -77,7 +167,6 @@ export const createShareController = async (
 
     res.status(201).json(response);
   } catch (error) {
-    logger.error('Create share controller error:', error);
     next(error);
   }
 };
@@ -94,7 +183,7 @@ export const getSharesForLinkController = async (
   try {
     const authReq = req as AuthRequest;
     const userId = authReq.user?.id;
-    const { linkId } = req.params;
+    const linkId = getRequiredParam(req, 'linkId');
 
     if (!userId) {
       const response: ApiResponse = {
@@ -103,6 +192,10 @@ export const getSharesForLinkController = async (
       };
       res.status(401).json(response);
       return;
+    }
+
+    if (!isValidObjectId(linkId)) {
+      throw new ValidationError('Invalid link ID');
     }
 
     // Verify link ownership
@@ -122,7 +215,6 @@ export const getSharesForLinkController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get shares for link controller error:', error);
     next(error);
   }
 };
@@ -150,28 +242,40 @@ export const getSharedWithMeController = async (
       return;
     }
 
-    const shares = await LinkShare.find({
-      $or: [
-        { sharedWithUserId: userId },
-        { sharedWithEmail: userEmail.toLowerCase() },
-      ],
-      isRevoked: false,
-    })
-      .populate('linkId')
-      .populate('ownerId', 'name email avatar')
-      .sort({ createdAt: -1 });
+    const shares = (await hasVerifiedEmail(userId))
+      ? await LinkShare.find({
+          $or: [
+            { sharedWithUserId: userId },
+            { sharedWithEmail: userEmail.toLowerCase() },
+          ],
+          isRevoked: false,
+        })
+          .populate({ path: 'linkId', select: '+password' })
+          .populate('ownerId', 'name')
+          .sort({ createdAt: -1 })
+      : [];
 
     // Filter out expired shares
     const validShares = shares.filter(share => share.isValid());
 
     const response: ApiResponse = {
       success: true,
-      data: { shares: validShares },
+      data: {
+        shares: await Promise.all(
+          validShares.map(async (share) => {
+            const link = share.linkId as unknown as ILinkDocument | null;
+            return {
+              ...share.toObject(),
+              ownerId: describeOwner(share),
+              linkId: link && (await describeSharedLink(link, share.permission)),
+            };
+          })
+        ),
+      },
     };
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get shared with me controller error:', error);
     next(error);
   }
 };
@@ -186,7 +290,7 @@ export const accessShareController = async (
   next: NextFunction
 ): Promise<void> => {
   try {
-    const { token } = req.params;
+    const token = getRequiredParam(req, 'token');
 
     const share = await LinkShare.findByToken(token);
     if (!share) {
@@ -197,28 +301,26 @@ export const accessShareController = async (
       throw new UnauthorizedError('This share link has expired or been revoked');
     }
 
-    // Increment access count
-    await share.incrementAccessCount();
+    await assertMayAccessShare(req, res, share);
 
-    // Return link data based on permission level
-    const link = await Link.findById(share.linkId);
+    const link = await Link.findById(share.linkId).select('+password');
     if (!link) {
       throw new NotFoundError('Shared link no longer exists');
     }
 
+    const blocked = validateLink(await toLinkData(link));
+    if (blocked) {
+      throw new AppError(blocked.message, blocked.statusCode);
+    }
+
+    // Increment access count
+    await share.incrementAccessCount();
+
+    // Return link data based on permission level
     const responseData: Record<string, unknown> = {
-      link: {
-        _id: link._id,
-        slug: link.slug,
-        originalUrl: link.originalUrl,
-        shortUrl: link.shortUrl,
-        title: link.title,
-        description: link.description,
-        clicks: share.permission === 'analytics' ? link.clicks : undefined,
-        createdAt: link.createdAt,
-      },
+      link: await describeSharedLink(link, share.permission),
       permission: share.permission,
-      sharedBy: share.ownerId,
+      sharedBy: describeOwner(share),
     };
 
     const response: ApiResponse = {
@@ -228,7 +330,6 @@ export const accessShareController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Access share controller error:', error);
     next(error);
   }
 };
@@ -245,7 +346,7 @@ export const revokeShareController = async (
   try {
     const authReq = req as AuthRequest;
     const userId = authReq.user?.id;
-    const { id } = req.params;
+    const id = getRequiredParam(req, 'id');
 
     if (!userId) {
       const response: ApiResponse = {
@@ -254,6 +355,10 @@ export const revokeShareController = async (
       };
       res.status(401).json(response);
       return;
+    }
+
+    if (!isValidObjectId(id)) {
+      throw new ValidationError('Invalid share ID');
     }
 
     const share = await LinkShare.findOne({ _id: id, ownerId: userId });
@@ -271,7 +376,6 @@ export const revokeShareController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Revoke share controller error:', error);
     next(error);
   }
 };
@@ -288,8 +392,8 @@ export const updateShareController = async (
   try {
     const authReq = req as AuthRequest;
     const userId = authReq.user?.id;
-    const { id } = req.params;
-    const { permission, expiresAt } = req.body;
+    const id = getRequiredParam(req, 'id');
+    const { permission, expiresAt } = req.body ?? {};
 
     if (!userId) {
       const response: ApiResponse = {
@@ -298,6 +402,10 @@ export const updateShareController = async (
       };
       res.status(401).json(response);
       return;
+    }
+
+    if (!isValidObjectId(id)) {
+      throw new ValidationError('Invalid share ID');
     }
 
     const share = await LinkShare.findOne({ _id: id, ownerId: userId });
@@ -322,7 +430,6 @@ export const updateShareController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Update share controller error:', error);
     next(error);
   }
 };

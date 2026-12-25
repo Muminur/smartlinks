@@ -58,7 +58,7 @@ export const smartRateLimiter = (options: RateLimitStrategy) => {
 
       // Check if user is authenticated
       if (user && user.id) {
-        logger.debug(`Applying rate limiting for authenticated user: ${user.email}`);
+        logger.debug(`Applying rate limiting for authenticated user: ${user.id}`);
 
         // Apply plan-based rate limiting if enabled
         if (options.planBased) {
@@ -125,7 +125,7 @@ export const createPlanBasedRateLimiter = (
 
       // Get user's subscription plan
       const plan = await getUserPlan(user.id);
-      logger.debug(`Applying rate limiting for ${plan} plan user: ${user.email}`);
+      logger.debug(`Applying rate limiting for ${plan} plan user: ${user.id}`);
 
       // Apply rate limiting based on plan
       switch (plan.toLowerCase()) {
@@ -155,33 +155,26 @@ export const createPlanBasedRateLimiter = (
 };
 
 /**
- * Middleware that checks authentication status and applies rate limiting conditionally
- * This is a simpler version that completely bypasses rate limiting for authenticated users
+ * Middleware that applies one of two rate limiters, depending on whether
+ * authentication middleware has identified the user. It has to run after that
+ * middleware; before it, everybody counts as anonymous.
  *
- * @param rateLimiter - The rate limiter to apply for unauthenticated users
+ * @param anonymous - Limiter for anonymous callers, counting per IP address
+ * @param authenticated - Limiter for signed-in callers. Its key must be the
+ *   verified user ID (req.user.id), never something the client can choose.
  * @returns Express middleware function
  *
  * @example
- * // Only apply rate limiting to non-authenticated users
- * router.post('/endpoint',
- *   optionalAuth, // Try to authenticate but don't fail if no token
- *   conditionalRateLimit(createLinkLimiterForGuests),
- *   controller
- * );
+ * router.use(authenticateToken);
+ * router.use(conditionalRateLimit(perIpLimiter, perUserLimiter));
  */
-export const conditionalRateLimit = (rateLimiter: RateLimitRequestHandler) => {
+export const conditionalRateLimit = (
+  anonymous: RateLimitRequestHandler,
+  authenticated: RateLimitRequestHandler
+) => {
   return (req: Request, res: Response, next: NextFunction): void => {
-    const authReq = req as AuthRequest;
-    const user = authReq.user;
-
-    // Skip rate limiting entirely for authenticated users
-    if (user && user.id) {
-      logger.debug(`Skipping rate limiting for authenticated user: ${user.email}`);
-      next();
-    } else {
-      logger.debug('Applying rate limiting for unauthenticated user');
-      rateLimiter(req, res, next);
-    }
+    const limiter = (req as AuthRequest).user?.id ? authenticated : anonymous;
+    void limiter(req, res, next);
   };
 };
 

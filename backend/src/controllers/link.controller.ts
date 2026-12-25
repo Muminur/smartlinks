@@ -7,15 +7,7 @@ import { AuthRequest } from '../middleware/auth.middleware';
 import { ValidationError } from '../utils/errorHandler';
 import { CacheService } from '../services/cache.service';
 import { isSlugAvailable, isReservedSlug } from '../utils/slugGenerator';
-import crypto from 'crypto';
-
-/**
- * Create hash from query parameters for cache key
- */
-function createQueryHash(query: Record<string, unknown>): string {
-  const queryString = JSON.stringify(query);
-  return crypto.createHash('md5').update(queryString).digest('hex');
-}
+import { getRequiredParam } from '../utils/requestParams';
 
 /**
  * Shorten a URL - Public endpoint for anonymous users
@@ -27,9 +19,10 @@ export const shortenUrlPublicController = async (
   next: NextFunction
 ): Promise<void> => {
   try {
+    const body = req.body ?? {};
     const linkData: CreateLinkData = {
-      originalUrl: req.body.originalUrl,
-      customSlug: req.body.customSlug,
+      originalUrl: body.originalUrl,
+      customSlug: body.customSlug,
       // Public links have limited features
       title: undefined,
       description: undefined,
@@ -52,7 +45,6 @@ export const shortenUrlPublicController = async (
 
     res.status(201).json(response);
   } catch (error) {
-    logger.error('Shorten URL public controller error:', error);
     next(error);
   }
 };
@@ -82,17 +74,18 @@ export const shortenUrlController = async (
       return;
     }
 
+    const body = req.body ?? {};
     const linkData: CreateLinkData = {
-      originalUrl: req.body.originalUrl,
-      customSlug: req.body.customSlug,
-      title: req.body.title,
-      description: req.body.description,
-      tags: req.body.tags,
-      expiresAt: req.body.expiresAt ? new Date(req.body.expiresAt) : undefined,
-      maxClicks: req.body.maxClicks ? parseInt(req.body.maxClicks, 10) : undefined,
-      password: req.body.password,
-      domain: req.body.domain,
-      utm: req.body.utm,
+      originalUrl: body.originalUrl,
+      customSlug: body.customSlug,
+      title: body.title,
+      description: body.description,
+      tags: body.tags,
+      expiresAt: body.expiresAt ? new Date(body.expiresAt) : undefined,
+      maxClicks: body.maxClicks ? parseInt(body.maxClicks, 10) : undefined,
+      password: body.password,
+      domain: body.domain,
+      utm: body.utm,
     };
 
     // Create shortened link
@@ -109,7 +102,6 @@ export const shortenUrlController = async (
 
     res.status(201).json(response);
   } catch (error) {
-    logger.error('Shorten URL controller error:', error);
     next(error);
   }
 };
@@ -153,6 +145,16 @@ export const getLinksController = async (
       domain,
     } = req.query;
 
+    if (typeof order !== 'string') {
+      throw new ValidationError('Invalid order parameter');
+    }
+    if (typeof sortBy !== 'string' || !/^[A-Za-z_]\w*$/.test(sortBy)) {
+      throw new ValidationError('Invalid sortBy parameter');
+    }
+    if (typeof search !== 'string' || (domain !== undefined && typeof domain !== 'string')) {
+      throw new ValidationError('Invalid filter parameter');
+    }
+
     // Parse tags (can be comma-separated string or array)
     let tagsArray: string[] = [];
     if (tags) {
@@ -175,12 +177,9 @@ export const getLinksController = async (
       throw new ValidationError('Invalid limit number');
     }
 
-    // Create cache key from query parameters
-    const queryHash = createQueryHash(req.query);
-    const cacheKey = `user:${userId}:links:${queryHash}`;
-
     // Check cache first
-    const cached = await CacheService.get<ApiResponse>(cacheKey);
+    const cacheKey = await CacheService.getUserLinksListKey(userId, req.query);
+    const cached = cacheKey && (await CacheService.get<ApiResponse>(cacheKey));
     if (cached) {
       res.setHeader('X-Cache', 'HIT');
       res.status(200).json(cached);
@@ -188,17 +187,17 @@ export const getLinksController = async (
     }
 
     // Use cursor-based pagination if cursor is provided, otherwise use offset-based
-    if (cursor && typeof cursor === 'string') {
+    if (typeof cursor === 'string') {
       // Cursor-based pagination
       const result = await linkService.getUserLinksCursor(userId, {
         cursor: cursor as string,
         limit: limitNum,
-        sortBy: sortBy as string,
-        order: (order as string).toLowerCase() === 'asc' ? 'asc' : 'desc',
-        search: search as string,
+        sortBy,
+        order: order.toLowerCase() === 'asc' ? 'asc' : 'desc',
+        search,
         tags: tagsArray,
         isActive: isActiveFilter,
-        domain: domain as string,
+        domain,
       });
 
       const response: ApiResponse = {
@@ -208,7 +207,7 @@ export const getLinksController = async (
       };
 
       // Cache response (only for non-empty results)
-      if (result.data.length > 0) {
+      if (cacheKey && result.data.length > 0) {
         await CacheService.set(cacheKey, response, 30); // 30 seconds TTL
       }
 
@@ -224,12 +223,12 @@ export const getLinksController = async (
       const result = await linkService.getUserLinks(userId, {
         page: pageNum,
         limit: limitNum,
-        sortBy: sortBy as string,
-        order: (order as string).toLowerCase() === 'asc' ? 'asc' : 'desc',
-        search: search as string,
+        sortBy,
+        order: order.toLowerCase() === 'asc' ? 'asc' : 'desc',
+        search,
         tags: tagsArray,
         isActive: isActiveFilter,
-        domain: domain as string,
+        domain,
       });
 
       const response: ApiResponse = {
@@ -239,7 +238,7 @@ export const getLinksController = async (
       };
 
       // Cache response (only for non-empty results)
-      if (result.data.length > 0) {
+      if (cacheKey && result.data.length > 0) {
         await CacheService.set(cacheKey, response, 30); // 30 seconds TTL
       }
 
@@ -247,7 +246,6 @@ export const getLinksController = async (
       res.status(200).json(response);
     }
   } catch (error) {
-    logger.error('Get links controller error:', error);
     next(error);
   }
 };
@@ -277,7 +275,7 @@ export const getLinkByIdController = async (
       return;
     }
 
-    const { id } = req.params;
+    const id = getRequiredParam(req, 'id');
 
     // Get link from service
     const link = await linkService.getLinkById(id, userId);
@@ -289,7 +287,6 @@ export const getLinkByIdController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get link by ID controller error:', error);
     next(error);
   }
 };
@@ -319,8 +316,8 @@ export const updateLinkController = async (
       return;
     }
 
-    const { id } = req.params;
-    const updateData = req.body;
+    const id = getRequiredParam(req, 'id');
+    const updateData = req.body ?? {};
 
     // Prevent updating immutable fields
     const forbiddenFields = ['slug', 'originalUrl', 'shortUrl', 'userId', 'clicks'];
@@ -362,7 +359,6 @@ export const updateLinkController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Update link controller error:', error);
     next(error);
   }
 };
@@ -392,7 +388,7 @@ export const deleteLinkController = async (
       return;
     }
 
-    const { id } = req.params;
+    const id = getRequiredParam(req, 'id');
     const { hard = 'false' } = req.query;
 
     // Parse hard delete flag
@@ -411,7 +407,6 @@ export const deleteLinkController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Delete link controller error:', error);
     next(error);
   }
 };
@@ -441,7 +436,7 @@ export const bulkDeleteController = async (
       return;
     }
 
-    const { linkIds, hard = false } = req.body;
+    const { linkIds, hard = false } = req.body ?? {};
 
     // Validate linkIds
     if (!Array.isArray(linkIds) || linkIds.length === 0) {
@@ -462,7 +457,6 @@ export const bulkDeleteController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Bulk delete controller error:', error);
     next(error);
   }
 };
@@ -492,7 +486,7 @@ export const toggleLinkStatusController = async (
       return;
     }
 
-    const { id } = req.params;
+    const id = getRequiredParam(req, 'id');
 
     // Toggle link status
     const updatedLink = await linkService.toggleLinkStatus(id, userId);
@@ -511,7 +505,6 @@ export const toggleLinkStatusController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Toggle link status controller error:', error);
     next(error);
   }
 };
@@ -541,7 +534,7 @@ export const getLinkAnalyticsController = async (
       return;
     }
 
-    const { id } = req.params;
+    const id = getRequiredParam(req, 'id');
     const { startDate, endDate } = req.query;
 
     // Parse date parameters
@@ -572,10 +565,11 @@ export const getLinkAnalyticsController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get link analytics controller error:', error);
     next(error);
   }
 };
+
+const QR_FORMATS = ['png', 'base64', 'download'] as const;
 
 /**
  * Get QR code for a link
@@ -602,44 +596,34 @@ export const getQrCodeController = async (
       return;
     }
 
-    const { id } = req.params;
+    const id = getRequiredParam(req, 'id');
     const { format = 'png' } = req.query;
 
-    // Get link to verify ownership and get QR code
-    const link = await linkService.getLinkById(id, userId);
-
-    // Check if QR code exists
-    if (!link.qrCode) {
-      const response: ApiResponse = {
-        success: false,
-        error: {
-          code: 'QR_NOT_AVAILABLE',
-          message: 'QR code is not available for this link. Please upgrade to Pro or higher plan.',
-        },
-      };
-      res.status(403).json(response);
-      return;
+    if (!QR_FORMATS.some((allowed) => allowed === format)) {
+      throw new ValidationError(`Invalid format. Must be one of: ${QR_FORMATS.join(', ')}`);
     }
+
+    const { qrCode, slug } = await linkService.getQrCode(id, userId);
 
     // Handle different output formats
     if (format === 'download') {
       // Send QR code as downloadable file
-      const base64Data = link.qrCode.replace(/^data:image\/png;base64,/, '');
+      const base64Data = qrCode.replace(/^data:image\/png;base64,/, '');
       const buffer = Buffer.from(base64Data, 'base64');
 
       res.setHeader('Content-Type', 'image/png');
-      res.setHeader('Content-Disposition', `attachment; filename="qr-${link.slug}.png"`);
+      res.setHeader('Content-Disposition', `attachment; filename="qr-${slug}.png"`);
       res.send(buffer);
     } else if (format === 'base64') {
       // Return base64 data URL
       const response: ApiResponse = {
         success: true,
-        data: { qrCode: link.qrCode },
+        data: { qrCode },
       };
       res.status(200).json(response);
     } else {
       // Default: display inline
-      const base64Data = link.qrCode.replace(/^data:image\/png;base64,/, '');
+      const base64Data = qrCode.replace(/^data:image\/png;base64,/, '');
       const buffer = Buffer.from(base64Data, 'base64');
 
       res.setHeader('Content-Type', 'image/png');
@@ -649,7 +633,6 @@ export const getQrCodeController = async (
 
     logger.info(`QR code retrieved for link ${id} in format ${format}`);
   } catch (error) {
-    logger.error('Get QR code controller error:', error);
     next(error);
   }
 };
@@ -664,7 +647,7 @@ export const getUrlPreviewController = async (
   next: NextFunction
 ): Promise<void> => {
   try {
-    const { url } = req.body;
+    const { url } = req.body ?? {};
 
     if (!url || typeof url !== 'string') {
       throw new ValidationError('URL is required');
@@ -692,7 +675,6 @@ export const getUrlPreviewController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get URL preview controller error:', error);
     next(error);
   }
 };
@@ -744,7 +726,6 @@ export const checkSlugAvailabilityController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Check slug availability controller error:', error);
     next(error);
   }
 };
@@ -784,7 +765,6 @@ export const getTagsController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get tags controller error:', error);
     next(error);
   }
 };
@@ -794,7 +774,5 @@ export const getTagsController = async (
  * Call this after creating, updating, or deleting links
  */
 export const invalidateUserLinksCache = async (userId: string): Promise<void> => {
-  await CacheService.publishInvalidation({
-    pattern: `user:${userId}:links:*`,
-  });
+  await CacheService.invalidateUserLinksCache(userId);
 };

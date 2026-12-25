@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { hashIp } from '../utils/analytics.utils';
 import { logger } from '../utils/logger';
 
 /**
@@ -211,7 +212,8 @@ export const blockMaliciousBots = (req: Request, res: Response, next: NextFuncti
   const userAgent = req.headers['user-agent'] || '';
 
   if (isMaliciousBot(userAgent)) {
-    logger.warn(`Malicious bot blocked: ${userAgent.substring(0, 100)} from IP: ${req.ip}`);
+    const client = req.ip ? hashIp(req.ip) : 'unknown';
+    logger.warn(`Malicious bot blocked: ${userAgent.substring(0, 100)} ip=${client}`);
 
     res.status(403).json({
       success: false,

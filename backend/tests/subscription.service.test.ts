@@ -25,12 +25,16 @@ const getUserId = (user: IUserDocument): string => {
   return (user._id as Types.ObjectId).toString();
 };
 
+const runId = new Types.ObjectId().toString();
+
 describe('SubscriptionService', () => {
   let testUser: IUserDocument;
   let freePlan: IPlanDocument;
   let proPlan: IPlanDocument;
   let businessPlan: IPlanDocument;
   let testCounter = 0;
+  // Transaction IDs are unique in the database, which the test files share
+  const uniqueTxn = (id: string): string => `${id}_${runId}_${testCounter}`;
 
   beforeAll(async () => {
     // Import service after mocks are set up
@@ -186,13 +190,12 @@ describe('SubscriptionService', () => {
   });
 
   describe('Plan Upgrade', () => {
-    it.skip('should upgrade user from free to pro plan (requires replica set)', async () => {
-      // Skipped: MongoDB transactions require replica set configuration
+    it('should upgrade user from free to pro plan', async () => {
       const result = await subscriptionService.upgradePlan(
         getUserId(testUser),
         'pro',
         {
-          transactionId: 'txn_123456',
+          transactionId: uniqueTxn('txn_123456'),
           paymentMethod: 'credit_card',
           paymentGateway: '2checkout',
         }
@@ -235,8 +238,7 @@ describe('SubscriptionService', () => {
       expect(proration.amountDue).toBeLessThan(businessPlan.price);
     });
 
-    it.skip('should not allow upgrade to same or lower tier (requires replica set)', async () => {
-      // Skipped: MongoDB transactions require replica set configuration
+    it('should not allow upgrade to same or lower tier', async () => {
       // Set user on pro plan
       await User.findByIdAndUpdate(testUser._id, {
         'plan.type': 'pro',
@@ -244,22 +246,21 @@ describe('SubscriptionService', () => {
 
       await expect(
         subscriptionService.upgradePlan(getUserId(testUser), 'free', {
-          transactionId: 'txn_123',
+          transactionId: uniqueTxn('txn_123'),
           paymentMethod: 'credit_card',
           paymentGateway: '2checkout',
         })
       ).rejects.toThrow('Cannot upgrade to same or lower tier');
     });
 
-    it.skip('should create payment record on successful upgrade (requires replica set)', async () => {
-      // Skipped: MongoDB transactions require replica set configuration
+    it('should create payment record on successful upgrade', async () => {
       await subscriptionService.upgradePlan(getUserId(testUser), 'pro', {
-        transactionId: 'txn_upgrade_123',
+        transactionId: uniqueTxn('txn_upgrade_123'),
         paymentMethod: 'credit_card',
         paymentGateway: '2checkout',
       });
 
-      const payment = await Payment.findOne({ transactionId: 'txn_upgrade_123' });
+      const payment = await Payment.findOne({ transactionId: uniqueTxn('txn_upgrade_123') });
       expect(payment).not.toBeNull();
       expect(payment?.status).toBe('completed');
       expect(payment?.userId.toString()).toBe(getUserId(testUser));
@@ -380,8 +381,7 @@ describe('SubscriptionService', () => {
   });
 
   describe('Trial Period', () => {
-    it.skip('should start 14-day trial for Pro plan (requires replica set)', async () => {
-      // Skipped: MongoDB transactions require replica set configuration
+    it('should start 14-day trial for Pro plan', async () => {
       const result = await subscriptionService.startTrial(
         getUserId(testUser),
         'pro'
@@ -404,20 +404,17 @@ describe('SubscriptionService', () => {
       expect(daysDiff).toBeLessThanOrEqual(14);
     });
 
-    it.skip('should not allow trial if user already had one (requires replica set)', async () => {
-      // Skipped: MongoDB transactions require replica set configuration
-      // Mark user as having used trial
-      await User.findByIdAndUpdate(testUser._id, {
-        'plan.trialUsed': true,
-      });
+    it('should not allow trial if user already had one', async () => {
+      // The billing log remembers the trial after the account is back on the free plan
+      await subscriptionService.startTrial(getUserId(testUser), 'pro');
+      await User.findByIdAndUpdate(testUser._id, { 'plan.type': 'free' });
 
       await expect(
         subscriptionService.startTrial(getUserId(testUser), 'pro')
       ).rejects.toThrow('Trial already used');
     });
 
-    it.skip('should not allow trial for users already on paid plan (requires replica set)', async () => {
-      // Skipped: MongoDB transactions require replica set configuration
+    it('should not allow trial for users already on paid plan', async () => {
       await User.findByIdAndUpdate(testUser._id, {
         'plan.type': 'business',
       });
@@ -427,8 +424,7 @@ describe('SubscriptionService', () => {
       ).rejects.toThrow('Already on paid plan');
     });
 
-    it.skip('should handle trial expiration (requires replica set)', async () => {
-      // Skipped: MongoDB transactions require replica set configuration
+    it('should handle trial expiration', async () => {
       const expiredTrialEnd = new Date();
       expiredTrialEnd.setDate(expiredTrialEnd.getDate() - 1);
 
@@ -491,8 +487,7 @@ describe('SubscriptionService', () => {
   });
 
   describe('Auto-Renewal', () => {
-    it.skip('should process auto-renewal for active subscription (requires replica set)', async () => {
-      // Skipped: MongoDB transactions require replica set configuration
+    it('should process auto-renewal for active subscription', async () => {
       const endDate = new Date();
       endDate.setDate(endDate.getDate() - 1); // Expired yesterday
 
@@ -505,7 +500,7 @@ describe('SubscriptionService', () => {
       const result = await subscriptionService.processAutoRenewal(
         getUserId(testUser),
         {
-          transactionId: 'txn_renewal_123',
+          transactionId: uniqueTxn('txn_renewal_123'),
           paymentMethod: 'credit_card',
           paymentGateway: '2checkout',
         }
@@ -527,7 +522,7 @@ describe('SubscriptionService', () => {
       const result = await subscriptionService.processAutoRenewal(
         getUserId(testUser),
         {
-          transactionId: 'txn_123',
+          transactionId: uniqueTxn('txn_123'),
           paymentMethod: 'credit_card',
           paymentGateway: '2checkout',
         }
@@ -607,15 +602,14 @@ describe('SubscriptionService', () => {
   });
 
   describe('Payment Method Management', () => {
-    it.skip('should update payment method (requires replica set)', async () => {
-      // Skipped: MongoDB transactions require replica set configuration
+    it('should update payment method', async () => {
       const result = await subscriptionService.updatePaymentMethod(
         getUserId(testUser),
         {
           type: 'credit_card',
           last4: '4242',
           expiryMonth: 12,
-          expiryYear: 2025,
+          expiryYear: new Date().getFullYear() + 1,
           brand: 'Visa',
           paymentGateway: '2checkout',
         }

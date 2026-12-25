@@ -2,14 +2,31 @@ import { domainService } from '../src/services/domain.service';
 import Domain from '../src/models/domain.model';
 import { NotFoundError, ValidationError } from '../src/utils/errorHandler';
 import * as tls from 'tls';
+import { Types } from 'mongoose';
 
 // Mock dependencies
 jest.mock('../src/models/domain.model');
 jest.mock('../src/models/user.model');
 jest.mock('tls');
 
-// Skipping due to mock data type issues (ObjectId casting errors)
-describe.skip('DomainService - SSL Certificate Validation', () => {
+// Real ObjectIds: the service validates ids and queries by them
+const DOMAIN_ID = new Types.ObjectId().toString();
+const OWNER_ID = new Types.ObjectId().toString();
+const TARGET_ID = new Types.ObjectId().toString();
+
+/** Domain.find answering like the database: only the documents within the queried expiry range */
+const findExpiring = (docs: any[]) =>
+  (Domain.find as jest.Mock).mockImplementation(async (query: any) => {
+    const range = query['sslCertificate.expiresAt'];
+    return docs.filter(
+      ({ sslEnabled, sslCertificate }) =>
+        sslEnabled === query.sslEnabled &&
+        sslCertificate?.expiresAt >= range.$gte &&
+        sslCertificate?.expiresAt <= range.$lte
+    );
+  });
+
+describe('DomainService - SSL Certificate Validation', () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
@@ -140,7 +157,8 @@ describe.skip('DomainService - SSL Certificate Validation', () => {
 
       expect(result.valid).toBe(false);
       expect(result.error).toBeDefined();
-      expect(result.message).toContain('Connection refused');
+      expect(result.message).toBe('Could not establish a secure connection to the domain');
+      expect(JSON.stringify(result)).not.toContain('Connection refused');
     });
   });
 
@@ -260,7 +278,7 @@ describe.skip('DomainService - SSL Certificate Validation', () => {
   });
 });
 
-describe.skip('DomainService - Domain Availability Checker', () => {
+describe('DomainService - Domain Availability Checker', () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
@@ -329,7 +347,7 @@ describe.skip('DomainService - Domain Availability Checker', () => {
   });
 });
 
-describe.skip('DomainService - Subdomain Support', () => {
+describe('DomainService - Subdomain Support', () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
@@ -379,10 +397,18 @@ describe.skip('DomainService - Subdomain Support', () => {
 
   describe('DNS verification for subdomains', () => {
     it('should generate correct DNS records for subdomains', async () => {
+      // The A record is only offered when the server's address is configured
+      const previousServerIp = process.env.SERVER_IP;
+      process.env.SERVER_IP = '203.0.113.10';
       const records = domainService['generateDNSRecords'](
         'api.example.com',
         'test-verification-token'
       );
+      if (previousServerIp === undefined) {
+        delete process.env.SERVER_IP;
+      } else {
+        process.env.SERVER_IP = previousServerIp;
+      }
 
       expect(records).toHaveLength(3);
       expect(records[0].type).toBe('TXT');
@@ -396,7 +422,7 @@ describe.skip('DomainService - Subdomain Support', () => {
 });
 
 // Domain Transfer, Analytics, and Expiration Tests
-describe.skip('DomainService - Domain Transfer', () => {
+describe('DomainService - Domain Transfer', () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
@@ -404,14 +430,14 @@ describe.skip('DomainService - Domain Transfer', () => {
   describe('transferDomain', () => {
     it('should successfully transfer domain ownership and update all links', async () => {
       const mockDomain = {
-        _id: 'domain123',
+        _id: DOMAIN_ID,
         domain: 'transfer.com',
-        userId: 'user1',
+        userId: OWNER_ID,
         save: jest.fn().mockResolvedValue(this),
       };
 
-      const mockFromUser = { _id: 'user1' };
-      const mockToUser = { _id: 'user2' };
+      const mockFromUser = { _id: OWNER_ID };
+      const mockToUser = { _id: TARGET_ID };
 
       (Domain.findById as jest.Mock).mockResolvedValue(mockDomain);
       const UserModel = require('../src/models/user.model').default;
@@ -420,12 +446,13 @@ describe.skip('DomainService - Domain Transfer', () => {
         .mockResolvedValueOnce(mockToUser);
 
       const LinkModel = require('../src/models/link.model').default;
-      LinkModel.updateMany = jest.fn().mockResolvedValue({ modifiedCount: 2 });
+      jest.spyOn(LinkModel, 'find').mockResolvedValue([]);
+      jest.spyOn(LinkModel, 'updateMany').mockResolvedValue({ modifiedCount: 2 });
 
-      await domainService.transferDomain('domain123', 'user1', 'user2');
+      await domainService.transferDomain(DOMAIN_ID, OWNER_ID, TARGET_ID);
 
-      expect(Domain.findById).toHaveBeenCalledWith('domain123');
-      expect(mockDomain.userId).toBe('user2');
+      expect(Domain.findById).toHaveBeenCalledWith(DOMAIN_ID);
+      expect(String(mockDomain.userId)).toBe(TARGET_ID);
       expect(LinkModel.updateMany).toHaveBeenCalled();
     });
 
@@ -433,19 +460,20 @@ describe.skip('DomainService - Domain Transfer', () => {
       (Domain.findById as jest.Mock).mockResolvedValue(null);
 
       await expect(
-        domainService.transferDomain('invalid-id', 'user1', 'user2')
+        domainService.transferDomain(new Types.ObjectId().toString(), OWNER_ID, TARGET_ID)
       ).rejects.toThrow(NotFoundError);
     });
 
     it('should throw ForbiddenError when fromUser is not the owner', async () => {
+      const notOwner = new Types.ObjectId().toString();
       const mockDomain = {
-        _id: 'domain123',
+        _id: DOMAIN_ID,
         domain: 'test.com',
-        userId: 'actualOwner',
+        userId: OWNER_ID,
       };
 
-      const mockFromUser = { _id: 'notOwner' };
-      const mockToUser = { _id: 'user2' };
+      const mockFromUser = { _id: notOwner };
+      const mockToUser = { _id: TARGET_ID };
 
       (Domain.findById as jest.Mock).mockResolvedValue(mockDomain);
       const UserModel = require('../src/models/user.model').default;
@@ -454,18 +482,18 @@ describe.skip('DomainService - Domain Transfer', () => {
         .mockResolvedValueOnce(mockToUser);
 
       await expect(
-        domainService.transferDomain('domain123', 'notOwner', 'user2')
+        domainService.transferDomain(DOMAIN_ID, notOwner, TARGET_ID)
       ).rejects.toThrow('You do not have permission to transfer this domain');
     });
 
     it('should throw NotFoundError when toUser does not exist', async () => {
       const mockDomain = {
-        _id: 'domain123',
+        _id: DOMAIN_ID,
         domain: 'test.com',
-        userId: 'user1',
+        userId: OWNER_ID,
       };
 
-      const mockFromUser = { _id: 'user1' };
+      const mockFromUser = { _id: OWNER_ID };
 
       (Domain.findById as jest.Mock).mockResolvedValue(mockDomain);
       const UserModel = require('../src/models/user.model').default;
@@ -474,13 +502,13 @@ describe.skip('DomainService - Domain Transfer', () => {
         .mockResolvedValueOnce(null);
 
       await expect(
-        domainService.transferDomain('domain123', 'user1', 'user2')
+        domainService.transferDomain(DOMAIN_ID, OWNER_ID, TARGET_ID)
       ).rejects.toThrow('Target user not found');
     });
   });
 });
 
-describe.skip('DomainService - Domain Analytics', () => {
+describe('DomainService - Domain Analytics', () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
@@ -495,13 +523,17 @@ describe.skip('DomainService - Domain Analytics', () => {
 
       (Domain.findById as jest.Mock).mockResolvedValue(mockDomain);
       const LinkModel = require('../src/models/link.model').default;
-      LinkModel.find = jest.fn().mockResolvedValue([{ _id: 'link1' }, { _id: 'link2' }]);
+      jest.spyOn(LinkModel, 'find').mockResolvedValue([{ _id: 'link1' }, { _id: 'link2' }]);
 
       const AnalyticsModel = require('../src/models/analytics.model').default;
-      AnalyticsModel.aggregate = jest.fn().mockResolvedValue([
+      jest.spyOn(AnalyticsModel, 'aggregate').mockResolvedValue([
         { _id: 'link1', totalClicks: 2, uniqueVisitors: 2 },
         { _id: 'link2', totalClicks: 1, uniqueVisitors: 1 },
       ]);
+      // The same three clicks, by two visitors
+      jest.spyOn(AnalyticsModel, 'find').mockResolvedValue(
+        ['visitor1', 'visitor2', 'visitor1'].map((ip) => ({ ip, timestamp: new Date() }))
+      );
 
       const result = await domainService.getDomainAnalytics('domain123', 'user1');
 
@@ -533,10 +565,10 @@ describe.skip('DomainService - Domain Analytics', () => {
 
       (Domain.findById as jest.Mock).mockResolvedValue(mockDomain);
       const LinkModel = require('../src/models/link.model').default;
-      LinkModel.find = jest.fn().mockResolvedValue([]);
+      jest.spyOn(LinkModel, 'find').mockResolvedValue([]);
 
       const AnalyticsModel = require('../src/models/analytics.model').default;
-      AnalyticsModel.aggregate = jest.fn().mockResolvedValue([]);
+      jest.spyOn(AnalyticsModel, 'aggregate').mockResolvedValue([]);
 
       const result = await domainService.getDomainAnalytics('domain123', 'user1');
 
@@ -548,7 +580,7 @@ describe.skip('DomainService - Domain Analytics', () => {
   });
 });
 
-describe.skip('DomainService - Domain Expiration Tracking', () => {
+describe('DomainService - Domain Expiration Tracking', () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
@@ -676,7 +708,7 @@ describe.skip('DomainService - Domain Expiration Tracking', () => {
         },
       ];
 
-      (Domain.find as jest.Mock).mockResolvedValue(mockDomains);
+      findExpiring(mockDomains);
 
       const result = await domainService.getExpiringDomains(30);
 
@@ -699,7 +731,7 @@ describe.skip('DomainService - Domain Expiration Tracking', () => {
         },
       ];
 
-      (Domain.find as jest.Mock).mockResolvedValue(mockDomains);
+      findExpiring(mockDomains);
 
       const result = await domainService.getExpiringDomains(30);
 
@@ -724,7 +756,7 @@ describe.skip('DomainService - Domain Expiration Tracking', () => {
         },
       ];
 
-      (Domain.find as jest.Mock).mockResolvedValue(mockDomains);
+      findExpiring(mockDomains);
 
       const result = await domainService.getExpiringDomains(30);
 

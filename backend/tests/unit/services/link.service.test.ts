@@ -10,7 +10,10 @@ import {
   ForbiddenError,
   ConflictError,
 } from '../../../src/utils/errorHandler';
+import { getRedisClient } from '../../../src/config/redis';
+import { CacheService } from '../../../src/services/cache.service';
 import { redisMock } from '../../mocks/redis.mock';
+import { createFakeRedis } from '../hardening/helpers';
 
 // Mock Redis
 jest.mock('../../../src/config/redis', () => ({
@@ -67,6 +70,20 @@ const { generateQRCode, isQRCodeEnabled } = require('../../../src/utils/qrGenera
 const {
   isSlugAvailable,
 } = require('../../../src/utils/slugGenerator');
+
+/**
+ * Jest resets every mock before each test, so by default these tests run without Redis.
+ * Tests about caching call this to run with a working client behind redisMock.
+ */
+const connectRedis = () => {
+  const fake = createFakeRedis();
+  redisMock.get.mockImplementation(fake.get);
+  redisMock.set.mockImplementation(fake.set);
+  redisMock.setEx.mockImplementation(fake.setEx);
+  redisMock.del.mockImplementation(fake.del as unknown as (key: string) => Promise<number>);
+  const { get, set, setEx, del } = redisMock;
+  (getRedisClient as jest.Mock).mockReturnValue({ ...fake, get, set, setEx, del });
+};
 
 describe('LinkService', () => {
   let testCounter = 0;
@@ -369,14 +386,13 @@ describe('LinkService', () => {
       expect(updatedUser?.quota.linksCreated).toBe(initialQuota + 1);
     });
 
-    it.skip('should cache link data in Redis (flaky test)', async () => {
-      // Skipped: Redis mock behavior is inconsistent in test environment
+    it('should cache link data in Redis', async () => {
+      connectRedis();
       const user = await seedUser();
       const userId = user._id as mongoose.Types.ObjectId;
 
       // Clear mock calls before test
       jest.clearAllMocks();
-      redisMock.clear();
 
       const link = await linkService.shortenUrl(userId.toString(), {
         originalUrl: `https://example.com/cache-test-${testCounter}`,
@@ -387,9 +403,12 @@ describe('LinkService', () => {
       const wasSetCalled = redisMock.set.mock.calls.length > 0;
       expect(wasSetExCalled || wasSetCalled).toBe(true);
 
-      const cacheKey = `link:slug:${link.slug}`;
+      const cacheKey = `link:slug:v2:${link.slug}`;
       const cached = await redisMock.get(cacheKey);
-      expect(cached).toBeDefined();
+      expect(JSON.parse(cached as string)).toMatchObject({
+        slug: link.slug,
+        originalUrl: link.originalUrl,
+      });
     });
   });
 
@@ -506,8 +525,8 @@ describe('LinkService', () => {
       expect(link).toBeNull();
     });
 
-    it.skip('should use cache when available (flaky test)', async () => {
-      // Skipped: Redis mock behavior is inconsistent in test environment
+    it('should fill the cache that redirects read', async () => {
+      connectRedis();
       const user = await seedUser();
       const userId = user._id as mongoose.Types.ObjectId;
       const slug = `cached-${testCounter}`;
@@ -516,18 +535,18 @@ describe('LinkService', () => {
       // Clear mock calls
       jest.clearAllMocks();
 
-      // First call - should cache
+      // Caches the link
       await linkService.getLinkBySlug(slug);
 
-      // Second call - should use cache
-      await linkService.getLinkBySlug(slug);
+      // What a redirect does first
+      expect(await CacheService.getCachedLink(slug)).toMatchObject({ slug });
 
       // Verify get was called at least once
       expect(redisMock.get.mock.calls.length).toBeGreaterThan(0);
 
       // Check if any call included the expected key
       const getCalls = redisMock.get.mock.calls.map(call => call[0]);
-      const expectedKey = `link:slug:${slug}`;
+      const expectedKey = `link:slug:v2:${slug}`;
       expect(getCalls.some(key => key === expectedKey)).toBe(true);
     });
   });
@@ -577,8 +596,8 @@ describe('LinkService', () => {
       ).rejects.toThrow(ForbiddenError);
     });
 
-    it.skip('should invalidate cache on update (flaky test)', async () => {
-      // Skipped: Redis mock behavior is inconsistent in test environment
+    it('should invalidate cache on update', async () => {
+      connectRedis();
       const user = await seedUser();
       const userId = user._id as mongoose.Types.ObjectId;
       const link = await seedLink(userId);
@@ -593,6 +612,9 @@ describe('LinkService', () => {
 
       // Verify del was called (cache invalidation)
       expect(redisMock.del.mock.calls.length).toBeGreaterThan(0);
+      const deletedKeys = redisMock.del.mock.calls.flat(2);
+      expect(deletedKeys).toContain(`link:slug:v2:${link.slug}`);
+      expect(deletedKeys).toContain(`link:${linkId}`);
     });
   });
 
@@ -655,8 +677,8 @@ describe('LinkService', () => {
       ).rejects.toThrow(ForbiddenError);
     });
 
-    it.skip('should invalidate cache on delete (flaky test)', async () => {
-      // Skipped: Redis mock behavior is inconsistent in test environment
+    it('should invalidate cache on delete', async () => {
+      connectRedis();
       const user = await seedUser();
       const userId = user._id as mongoose.Types.ObjectId;
       const link = await seedLink(userId);
@@ -669,6 +691,9 @@ describe('LinkService', () => {
 
       // Verify del was called (cache invalidation)
       expect(redisMock.del.mock.calls.length).toBeGreaterThan(0);
+      const deletedKeys = redisMock.del.mock.calls.flat(2);
+      expect(deletedKeys).toContain(`link:slug:v2:${link.slug}`);
+      expect(deletedKeys).toContain(`link:${linkId}`);
     });
 
     it('should decrement user quota', async () => {
@@ -734,8 +759,8 @@ describe('LinkService', () => {
       ).rejects.toThrow(ForbiddenError);
     });
 
-    it.skip('should cache link data (flaky test)', async () => {
-      // Skipped: Redis mock behavior is inconsistent in test environment
+    it('should cache link data', async () => {
+      connectRedis();
       const user = await seedUser();
       const userId = user._id as mongoose.Types.ObjectId;
       const link = await seedLink(userId);

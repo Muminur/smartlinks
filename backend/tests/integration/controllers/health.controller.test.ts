@@ -1,6 +1,7 @@
 import request from 'supertest';
 import app from '../../../src/app';
 import mongoose from 'mongoose';
+import * as redis from '../../../src/config/redis';
 
 /**
  * Integration Tests for Health Controller
@@ -101,7 +102,7 @@ describe('Health Controller Integration Tests', () => {
       expect(response.body.data.checks).toHaveProperty('mongodb');
       expect(response.body.data.checks).toHaveProperty('redis');
       expect(typeof response.body.data.checks.mongodb).toBe('boolean');
-      expect(typeof response.body.data.checks.redis).toBe('boolean');
+      expect(['ok', 'unavailable', 'disabled']).toContain(response.body.data.checks.redis);
     });
 
     it('should return status property (ready or not ready)', async () => {
@@ -142,9 +143,8 @@ describe('Health Controller Integration Tests', () => {
       const response = await request(app).get('/api/ready');
 
       const { checks, status } = response.body.data;
-      const allHealthy = Object.values(checks).every((check) => check === true);
 
-      if (allHealthy) {
+      if (checks.mongodb) {
         expect(status).toBe('ready');
         expect(response.status).toBe(200);
       } else {
@@ -194,9 +194,90 @@ describe('Health Controller Integration Tests', () => {
       const response = await request(app).get('/api/ready');
       const redisStatus = response.body.data.checks.redis;
 
-      // Should be boolean indicating connection state
-      expect(typeof redisStatus).toBe('boolean');
+      expect(['ok', 'unavailable', 'disabled']).toContain(redisStatus);
     });
+  });
+
+  describe('GET /api/ready - what counts', () => {
+    const saved = { enabled: process.env.REDIS_ENABLED, url: process.env.REDIS_URL };
+
+    const mockRedis = (ping?: () => Promise<string>) =>
+      (redis.getRedisClient as jest.Mock).mockReturnValue(ping ? { ping } : null);
+
+    const mockMongo = (ping: () => Promise<unknown>) =>
+      jest.spyOn(mongoose.connection.db!, 'admin').mockReturnValue({ ping } as never);
+
+    const never = () => new Promise<never>(() => undefined);
+
+    beforeEach(() => {
+      process.env.REDIS_ENABLED = 'true';
+      process.env.REDIS_URL = 'redis://127.0.0.1:6379';
+      mockRedis(async () => 'PONG');
+    });
+
+    afterEach(() => {
+      for (const [key, value] of [['REDIS_ENABLED', saved.enabled], ['REDIS_URL', saved.url]] as const) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    });
+
+    const expectReady = async (redisStatus: string) => {
+      const response = await request(app).get('/api/ready').expect(200);
+      expect(response.body).toEqual({
+        success: true,
+        data: {
+          status: 'ready',
+          checks: { mongodb: true, redis: redisStatus },
+          timestamp: expect.any(Number),
+        },
+      });
+    };
+
+    it('is ready with Redis', () => expectReady('ok'));
+
+    it('is ready with Redis switched off', async () => {
+      mockRedis();
+      process.env.REDIS_ENABLED = 'false';
+      await expectReady('disabled');
+      process.env.REDIS_ENABLED = '0';
+      await expectReady('disabled');
+    });
+
+    it('is ready without a Redis URL, which switches Redis off as well', async () => {
+      mockRedis();
+      delete process.env.REDIS_URL;
+      await expectReady('disabled');
+    });
+
+    it('is ready while Redis is down or failing', async () => {
+      mockRedis();
+      await expectReady('unavailable');
+      mockRedis(() => Promise.reject(new Error('connection lost')));
+      await expectReady('unavailable');
+    });
+
+    it('does not wait for a hung Redis', async () => {
+      mockRedis(never);
+      const startedAt = Date.now();
+      await expectReady('unavailable');
+      expect(Date.now() - startedAt).toBeLessThan(3000);
+    }, 5000);
+
+    it.each([
+      ['fails', () => Promise.reject(new Error('not reachable'))],
+      ['hangs', never],
+    ])('is not ready when a MongoDB round trip %s, although it seems connected', async (_name, ping) => {
+      mockMongo(ping);
+      expect(mongoose.connection.readyState).toBe(1);
+
+      const response = await request(app).get('/api/ready').expect(503);
+
+      expect(response.body).toMatchObject({
+        success: false,
+        data: { status: 'not ready', checks: { mongodb: false, redis: 'ok' } },
+      });
+    }, 5000);
   });
 
   /**
@@ -431,7 +512,7 @@ describe('Health Controller Integration Tests', () => {
         status: expect.stringMatching(/^(ready|not ready)$/),
         checks: {
           mongodb: expect.any(Boolean),
-          redis: expect.any(Boolean),
+          redis: expect.stringMatching(/^(ok|unavailable|disabled)$/),
         },
         timestamp: expect.any(Number),
       });

@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { getRedisClient } from '../config/redis';
 import { logger } from '../utils/logger';
 import type { RedisClientType } from 'redis';
@@ -9,18 +10,31 @@ const CACHE_TTL = {
   ANALYTICS: 300, // 5 minutes for analytics data
   AUTH: 300, // 5 minutes for auth/session data
   LIST: 30, // 30 seconds for list responses
+  VERSION: 86400, // 24 hours; only has to outlive the entries that carry it
 };
 
 // Cache key prefixes for organization
 const CACHE_PREFIX = {
   LINK: 'link:',
-  LINK_SLUG: 'link:slug:',
+  // Bump the version whenever the shape or meaning of a cached link changes: entries under
+  // the old prefix are then never read again and simply expire
+  LINK_SLUG: 'link:slug:v2:',
   USER_LINKS: 'user:links:',
   ANALYTICS: 'analytics:',
+  ANALYTICS_VERSION: 'analytics:version:',
   HOT_LINKS: 'hot:links',
   AUTH: 'auth:',
   INVALIDATION_CHANNEL: 'cache:invalidation',
 };
+
+/**
+ * How long after an invalidation a link is deleted from the cache once more: long enough for
+ * a request that had already read the old link to have written it back
+ */
+const SECOND_DELETE_DELAY_MS = 1750;
+
+const hashParams = (params: object): string =>
+  crypto.createHash('sha256').update(JSON.stringify(params)).digest('hex');
 
 /**
  * Cached item with stale-while-revalidate metadata
@@ -44,6 +58,19 @@ interface CachedItem<T> {
  * - Multi-node cache invalidation via Redis pub/sub
  */
 export class CacheService {
+  /**
+   * Link lookups are case-insensitive (the schema lowercases and trims slugs), so
+   * everything keyed by slug must be too or invalidation would miss variants.
+   */
+  private static normalizeSlug(slug: string): string {
+    return slug.trim().toLowerCase();
+  }
+
+  /** The only place the cache key of a slug is built */
+  private static linkSlugKey(slug: string): string {
+    return `${CACHE_PREFIX.LINK_SLUG}${this.normalizeSlug(slug)}`;
+  }
+
   // Cache metrics
   private static cacheHits = 0;
   private static cacheMisses = 0;
@@ -163,16 +190,17 @@ export class CacheService {
    * @param userId - User ID who owns the link
    */
   static async invalidateLinkCacheWithPubSub(slug: string, userId: string): Promise<void> {
+    if (getRedisClient()) {
+      this.scheduleSecondDelete(this.linkSlugKey(slug));
+    }
     await this.publishInvalidation({
       keys: [
-        `${CACHE_PREFIX.LINK_SLUG}${slug}`,
+        this.linkSlugKey(slug),
         `${CACHE_PREFIX.LINK}${slug}:metadata`,
       ],
     });
     // Also invalidate user's link lists
-    await this.publishInvalidation({
-      pattern: `${CACHE_PREFIX.USER_LINKS}${userId}:*`,
-    });
+    await this.invalidateUserLinksCache(userId);
   }
 
   /**
@@ -395,7 +423,7 @@ export class CacheService {
         return null;
       }
 
-      const cacheKey = `${CACHE_PREFIX.LINK_SLUG}${slug}`;
+      const cacheKey = this.linkSlugKey(slug);
 
       const startTime = Date.now();
       const cached = await redis.get(cacheKey);
@@ -418,7 +446,8 @@ export class CacheService {
   }
 
   /**
-   * Cache link data with automatic expiration
+   * Cache link data with automatic expiration. The entry decides whether the link may be
+   * visited, so `link` must have been loaded with its password and moderation status.
    * @param slug - Link slug
    * @param link - Link document to cache
    * @param ttl - Optional custom TTL in seconds (default: 1 hour)
@@ -438,7 +467,7 @@ export class CacheService {
         return;
       }
 
-      const cacheKey = `${CACHE_PREFIX.LINK_SLUG}${slug}`;
+      const cacheKey = this.linkSlugKey(slug);
 
       // Serialize link data (exclude sensitive fields)
       const cacheData = {
@@ -455,7 +484,11 @@ export class CacheService {
         maxClicks: link.maxClicks,
         clicks: link.clicks,
         isActive: link.isActive,
-        hasPassword: !!link.password, // Don't cache actual password
+        // Don't cache actual password (serialised links only carry the boolean)
+        hasPassword: !!(link.password || link.isPasswordProtected),
+        isFlagged: !!(link.moderation as { isFlagged?: boolean } | undefined)?.isFlagged,
+        // Left out if the caller did not look it up; redirects then ignore the entry
+        isOwnerBanned: link.isOwnerBanned,
       };
 
       const cacheTTL = ttl || CACHE_TTL.LINK;
@@ -485,7 +518,8 @@ export class CacheService {
         return;
       }
 
-      const cacheKey = `${CACHE_PREFIX.LINK_SLUG}${slug}`;
+      const cacheKey = this.linkSlugKey(slug);
+      this.scheduleSecondDelete(cacheKey);
 
       const deleted = await redis.del(cacheKey);
       if (deleted > 0) {
@@ -494,14 +528,101 @@ export class CacheService {
       logger.debug(`Invalidated cache for slug: ${slug}`);
 
       // Remove from hot links tracking
-      await redis.zRem(CACHE_PREFIX.HOT_LINKS, slug);
+      await redis.zRem(CACHE_PREFIX.HOT_LINKS, this.normalizeSlug(slug));
     } catch (error) {
       logger.error('Error invalidating cache:', error);
     }
   }
 
   /**
-   * Invalidate all cached links for a user
+   * A request that read the link just before it changed may cache the old version right
+   * after the invalidation. Deleting again a moment later removes it.
+   */
+  private static scheduleSecondDelete(cacheKey: string): void {
+    const deleteAgain = async (): Promise<void> => {
+      try {
+        const redis = getRedisClient();
+        if (redis?.isReady) {
+          await redis.del(cacheKey);
+        }
+      } catch (error) {
+        logger.error('Error invalidating cache:', error);
+      }
+    };
+    setTimeout(() => void deleteAgain(), SECOND_DELETE_DELAY_MS).unref();
+  }
+
+  /** The only place the key of the link API's copy of a link is built */
+  static linkByIdKey(linkId: string): string {
+    return `${CACHE_PREFIX.LINK}${linkId}`;
+  }
+
+  /**
+   * Invalidate the copy of a link that the link API serves by id. It names the owner, so
+   * this is needed after any change to a link, a transfer included.
+   */
+  static async invalidateLinkByIdCache(linkId: string): Promise<void> {
+    try {
+      const redis = getRedisClient();
+      if (!redis) {
+        return;
+      }
+      const cacheKey = this.linkByIdKey(linkId);
+      this.scheduleSecondDelete(cacheKey);
+      await redis.del(cacheKey);
+      logger.debug(`Invalidated cache for link ${linkId}`);
+    } catch (error) {
+      logger.error('Error invalidating cached link:', error);
+    }
+  }
+
+  /**
+   * The version that is part of a group of keys. Deleting `versionKey` makes the whole
+   * group unreachable at once, without having to find its keys; they then expire.
+   */
+  private static async getVersion(versionKey: string): Promise<string | null> {
+    const redis = getRedisClient();
+    if (!redis || !redis.isReady || !redis.isOpen) {
+      return null;
+    }
+    const version = await redis.get(versionKey);
+    if (version) {
+      return version;
+    }
+    // NX: of several simultaneous requests, the first one sets the version for all
+    await redis.set(versionKey, crypto.randomUUID(), { NX: true, EX: CACHE_TTL.VERSION });
+    return redis.get(versionKey);
+  }
+
+  /** Holds the current version of a user's cached link lists */
+  private static userLinksVersionKey(userId: string): string {
+    return `${CACHE_PREFIX.USER_LINKS}${userId}`;
+  }
+
+  /**
+   * Cache key for one variant (page, filters, sorting, cursor) of a user's link list, or
+   * null without Redis. The only place this key is built.
+   *
+   * It contains the version of the user's lists, so dropping the version makes every
+   * variant unreachable at once; they then expire. Get the key BEFORE reading the links: a
+   * list that was read before a change is then stored under a version nobody asks for.
+   */
+  static async getUserLinksListKey(
+    userId: string,
+    query: Record<string, unknown>
+  ): Promise<string | null> {
+    try {
+      const versionKey = this.userLinksVersionKey(userId);
+      const version = await this.getVersion(versionKey);
+      return version && `${versionKey}:${version}:${hashParams(query)}`;
+    } catch (error) {
+      logger.error('Error getting the link list cache key:', error);
+      return null;
+    }
+  }
+
+  /**
+   * Invalidate all cached link lists of a user, whatever their page, filters or sorting
    * @param userId - User ID
    */
   static async invalidateUserLinksCache(userId: string): Promise<void> {
@@ -513,7 +634,7 @@ export class CacheService {
         return;
       }
 
-      const cacheKey = `${CACHE_PREFIX.USER_LINKS}${userId}`;
+      const cacheKey = this.userLinksVersionKey(userId);
 
       await redis.del(cacheKey);
       logger.debug(`Invalidated user links cache for user: ${userId}`);
@@ -537,7 +658,7 @@ export class CacheService {
       }
 
       // Increment score in sorted set (score = access count)
-      await redis.zIncrBy(CACHE_PREFIX.HOT_LINKS, 1, slug);
+      await redis.zIncrBy(CACHE_PREFIX.HOT_LINKS, 1, this.normalizeSlug(slug));
 
       // Keep only top 10000 hot links
       const count = await redis.zCard(CACHE_PREFIX.HOT_LINKS);
@@ -564,11 +685,11 @@ export class CacheService {
         return [];
       }
 
-      // Get top N links with highest scores
+      // Get top N links with highest scores (with REV, index 0 is the highest score)
       const results = await redis.zRangeWithScores(
         CACHE_PREFIX.HOT_LINKS,
-        -limit,
-        -1,
+        0,
+        limit - 1,
         { REV: true }
       );
 
@@ -583,17 +704,48 @@ export class CacheService {
   }
 
   /**
+   * Key, for `cacheAnalytics` and `getCachedAnalytics`, of analytics that cover all links of
+   * a user; null without Redis. The only place these keys are built. As with
+   * `getUserLinksListKey`, get the key before reading the data.
+   */
+  static async getUserAnalyticsKey(
+    userId: string,
+    report: 'user' | 'custom-report' | 'trending' | 'alerts',
+    params: object = {}
+  ): Promise<string | null> {
+    try {
+      const version = await this.getVersion(`${CACHE_PREFIX.ANALYTICS_VERSION}${userId}`);
+      return version && `${report}:${userId}:${version}:${hashParams(params)}`;
+    } catch (error) {
+      logger.error('Error getting the user analytics cache key:', error);
+      return null;
+    }
+  }
+
+  /**
+   * Invalidate the account-level analytics of a user: call when links join or leave the
+   * account. Analytics of single links are not affected.
+   */
+  static async invalidateUserAnalyticsCache(userId: string): Promise<void> {
+    try {
+      await getRedisClient()?.del(`${CACHE_PREFIX.ANALYTICS_VERSION}${userId}`);
+    } catch (error) {
+      logger.error('Error invalidating user analytics cache:', error);
+    }
+  }
+
+  /**
    * Cache analytics data temporarily
    * @param key - Cache key
    * @param data - Data to cache
    * @param ttl - TTL in seconds (default: 5 minutes)
    */
-  static async cacheAnalytics(key: string, data: Record<string, unknown>, ttl?: number): Promise<void> {
+  static async cacheAnalytics(key: string | null, data: object, ttl?: number): Promise<void> {
     try {
       const redis = getRedisClient();
 
       // If Redis is not available, skip caching silently
-      if (!redis) {
+      if (!redis || key === null) {
         return;
       }
 
@@ -612,12 +764,12 @@ export class CacheService {
    * @param key - Cache key
    * @returns Cached data or null
    */
-  static async getCachedAnalytics(key: string): Promise<Record<string, unknown> | null> {
+  static async getCachedAnalytics(key: string | null): Promise<Record<string, unknown> | null> {
     try {
       const redis = getRedisClient();
 
       // If Redis is not available, return null
-      if (!redis) {
+      if (!redis || key === null) {
         return null;
       }
 
@@ -761,7 +913,7 @@ export class CacheService {
         return;
       }
 
-      const cacheKey = `${CACHE_PREFIX.LINK_SLUG}${slug}`;
+      const cacheKey = this.linkSlugKey(slug);
 
       const cached = await redis.get(cacheKey);
       if (cached && typeof cached === 'string') {
@@ -805,8 +957,8 @@ export class CacheService {
       // Get top 10 hot links with scores
       const topLinksData = await redis.zRangeWithScores(
         CACHE_PREFIX.HOT_LINKS,
-        -10,
-        -1,
+        0,
+        9,
         { REV: true }
       );
 

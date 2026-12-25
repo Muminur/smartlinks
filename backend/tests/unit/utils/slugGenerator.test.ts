@@ -36,6 +36,18 @@ describe('SlugGenerator', () => {
       expect(Link.findOne).toHaveBeenCalledWith({ slug });
     });
 
+    it('should generate slugs exactly as they are stored: lowercase', async () => {
+      // The model lowercases slugs, so a mixed-case slug made the short URL shown
+      // to the user differ from the stored slug
+      (Link.findOne as jest.Mock).mockResolvedValue(null);
+
+      for (let i = 0; i < 200; i++) {
+        const slug = await generateUniqueSlug();
+        expect(slug).toBe(slug.toLowerCase());
+        expect(slug).toMatch(/^[a-z2-9]{6}$/);
+      }
+    });
+
     it('should generate custom length slug', async () => {
       (Link.findOne as jest.Mock).mockResolvedValue(null);
 
@@ -91,7 +103,7 @@ describe('SlugGenerator', () => {
 
       // Should have tried 5 times (MAX_RETRIES)
       expect(Link.findOne).toHaveBeenCalledTimes(5);
-      expect(logger.error).toHaveBeenCalled();
+      expect(logger.error).not.toHaveBeenCalled();
     });
 
     it('should throw error on database error', async () => {
@@ -101,7 +113,7 @@ describe('SlugGenerator', () => {
         'Database error while generating slug'
       );
 
-      expect(logger.error).toHaveBeenCalled();
+      expect(logger.error).not.toHaveBeenCalled();
     });
   });
 
@@ -162,6 +174,23 @@ describe('SlugGenerator', () => {
   });
 
   describe('isReservedSlug', () => {
+    it.each([
+      'forgot-password',
+      'reset-password',
+      'verify-email',
+      'offline',
+      'cookies',
+      'icon',
+      'apple-icon',
+      'opengraph-image',
+      'manifest',
+      'sw',
+      '_next',
+    ])('should reserve the frontend path %s', (slug) => {
+      expect(isReservedSlug(slug)).toBe(true);
+      expect(isReservedSlug(slug.toUpperCase())).toBe(true);
+    });
+
     it('should detect reserved system routes', () => {
       expect(isReservedSlug('api')).toBe(true);
       expect(isReservedSlug('admin')).toBe(true);
@@ -230,7 +259,7 @@ describe('SlugGenerator', () => {
         'Database error while checking slug availability'
       );
 
-      expect(logger.error).toHaveBeenCalled();
+      expect(logger.error).not.toHaveBeenCalled();
     });
   });
 

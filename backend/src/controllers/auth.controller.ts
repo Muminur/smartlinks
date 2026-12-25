@@ -1,8 +1,43 @@
-import { Request, Response, NextFunction } from 'express';
-import { authService } from '../services/auth.service';
+import { CookieOptions, Request, Response, NextFunction } from 'express';
+import { authService, EmailNotSentError, REFRESH_TOKEN_SECONDS } from '../services/auth.service';
 import { ApiResponse } from '../types';
-import { logger } from '../utils/logger';
 import { AuthRequest } from '../middleware/auth.middleware';
+import { logFailure } from '../middleware/errorMiddleware';
+import { getRequiredParam } from '../utils/requestParams';
+import { NotFoundError, UnauthorizedError } from '../utils/errorHandler';
+
+const REFRESH_COOKIE = 'refreshToken';
+
+/**
+ * The one policy for the refresh cookie, used to set and to clear it.
+ *
+ * COOKIE_SAME_SITE (strict, lax or none; default strict) and COOKIE_DOMAIN are
+ * only needed when frontend and API do not share a registrable domain.
+ */
+const getRefreshCookieOptions = (): CookieOptions => {
+  const requested = process.env.COOKIE_SAME_SITE?.trim().toLowerCase();
+  const sameSite = requested === 'lax' || requested === 'none' ? requested : 'strict';
+  return {
+    httpOnly: true,
+    // Browsers ignore SameSite=None without Secure
+    secure: process.env.NODE_ENV === 'production' || sameSite === 'none',
+    sameSite,
+    domain: process.env.COOKIE_DOMAIN?.trim() || undefined,
+    path: '/api/auth',
+  };
+};
+
+export const setRefreshCookie = (res: Response, refreshToken: string): void => {
+  const options = getRefreshCookieOptions();
+  if (options.sameSite === 'none' && process.env.NODE_ENV === 'production' && !res.req.secure) {
+    throw new Error('COOKIE_SAME_SITE=none requires HTTPS; refusing to send the refresh cookie');
+  }
+  res.cookie(REFRESH_COOKIE, refreshToken, { ...options, maxAge: REFRESH_TOKEN_SECONDS * 1000 });
+};
+
+const clearRefreshCookie = (res: Response): void => {
+  res.clearCookie(REFRESH_COOKIE, getRefreshCookieOptions());
+};
 
 /**
  * Register a new user
@@ -23,12 +58,7 @@ export const registerController = async (
     });
 
     // Set refresh token in httpOnly cookie
-    res.cookie('refreshToken', tokens.refreshToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'strict',
-      maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
-    });
+    setRefreshCookie(res, tokens.refreshToken);
 
     const response: ApiResponse = {
       success: true,
@@ -41,7 +71,6 @@ export const registerController = async (
 
     res.status(201).json(response);
   } catch (error) {
-    logger.error('Register controller error:', error);
     next(error);
   }
 };
@@ -61,12 +90,7 @@ export const loginController = async (
     const { user, tokens } = await authService.login({ email, password });
 
     // Set refresh token in httpOnly cookie
-    res.cookie('refreshToken', tokens.refreshToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'strict',
-      maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
-    });
+    setRefreshCookie(res, tokens.refreshToken);
 
     const response: ApiResponse = {
       success: true,
@@ -79,7 +103,6 @@ export const loginController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Login controller error:', error);
     next(error);
   }
 };
@@ -94,7 +117,7 @@ export const verifyEmailController = async (
   next: NextFunction
 ): Promise<void> => {
   try {
-    const { token } = req.params;
+    const token = getRequiredParam(req, 'token');
 
     const user = await authService.verifyEmail(token);
 
@@ -106,7 +129,6 @@ export const verifyEmailController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Verify email controller error:', error);
     next(error);
   }
 };
@@ -123,16 +145,19 @@ export const resendVerificationController = async (
   try {
     const { email } = req.body;
 
-    await authService.resendVerificationEmail(email);
+    // Like forgot-password: the answer must not depend on the account
+    authService.resendVerificationEmail(email).catch((error: unknown) => {
+      if (!(error instanceof EmailNotSentError)) logFailure(error, req);
+    });
 
     const response: ApiResponse = {
       success: true,
-      message: 'Verification email sent successfully',
+      message:
+        'If an unverified account exists with this email, a verification link has been sent',
     };
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Resend verification controller error:', error);
     next(error);
   }
 };
@@ -149,7 +174,11 @@ export const forgotPasswordController = async (
   try {
     const { email } = req.body;
 
-    await authService.forgotPassword(email);
+    // Not awaited: neither the time taken nor a failed email may reveal whether
+    // the account exists
+    authService.forgotPassword(email).catch((error: unknown) => {
+      if (!(error instanceof EmailNotSentError)) logFailure(error, req);
+    });
 
     const response: ApiResponse = {
       success: true,
@@ -158,7 +187,6 @@ export const forgotPasswordController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Forgot password controller error:', error);
     next(error);
   }
 };
@@ -185,7 +213,6 @@ export const resetPasswordController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Reset password controller error:', error);
     next(error);
   }
 };
@@ -201,7 +228,7 @@ export const refreshTokenController = async (
 ): Promise<void> => {
   try {
     // Get refresh token from cookie or body
-    const refreshToken = req.cookies?.refreshToken || req.body.refreshToken;
+    const refreshToken = req.cookies?.refreshToken || req.body?.refreshToken;
 
     if (!refreshToken) {
       const response: ApiResponse = {
@@ -218,12 +245,7 @@ export const refreshTokenController = async (
     const tokens = await authService.refreshToken(refreshToken);
 
     // Set new refresh token in httpOnly cookie
-    res.cookie('refreshToken', tokens.refreshToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'strict',
-      maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
-    });
+    setRefreshCookie(res, tokens.refreshToken);
 
     const response: ApiResponse = {
       success: true,
@@ -235,13 +257,22 @@ export const refreshTokenController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Refresh token controller error:', error);
     next(error);
   }
 };
 
+const verifyOrNull = <T>(verify: () => T): T | null => {
+  try {
+    return verify();
+  } catch {
+    return null;
+  }
+};
+
 /**
- * Logout user
+ * Logout user: end the session of the refresh cookie and of the access token,
+ * whichever is present. The cookie is enough, so an expired access token does not
+ * keep anybody logged in. Other sites cannot send it (SameSite, see above).
  * POST /api/auth/logout
  */
 export const logoutController = async (
@@ -250,15 +281,28 @@ export const logoutController = async (
   next: NextFunction
 ): Promise<void> => {
   try {
-    const authReq = req as AuthRequest;
-    const userId = authReq.user?.id;
+    const cookie: unknown = req.cookies?.[REFRESH_COOKIE];
+    const bearer = /^Bearer (\S+)$/.exec(req.headers.authorization ?? '')?.[1];
+    const sessions = [
+      typeof cookie === 'string' && verifyOrNull(() => authService.verifyRefreshToken(cookie)),
+      bearer && verifyOrNull(() => authService.verifyAccessToken(bearer)),
+    ].filter((session) => !!session);
 
-    if (userId) {
-      await authService.logout(userId);
+    if (!cookie && sessions.length === 0) {
+      throw new UnauthorizedError('No valid token provided');
     }
 
-    // Clear refresh token cookie
-    res.clearCookie('refreshToken');
+    clearRefreshCookie(res);
+    for (const { id, sid } of sessions) {
+      try {
+        await authService.logout(id, sid);
+      } catch (error) {
+        // The account was deleted: nothing left to end
+        if (!(error instanceof NotFoundError)) {
+          throw error;
+        }
+      }
+    }
 
     const response: ApiResponse = {
       success: true,
@@ -267,7 +311,6 @@ export const logoutController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Logout controller error:', error);
     next(error);
   }
 };
@@ -306,7 +349,6 @@ export const currentUserController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Current user controller error:', error);
     next(error);
   }
 };
@@ -369,8 +411,10 @@ export const changePasswordController = async (
 
     // Update password
     userWithPassword.password = newPassword;
-    userWithPassword.refreshToken = undefined; // Invalidate all refresh tokens
     await userWithPassword.save();
+    // Every device has to log in again, this one included
+    await authService.revokeAllSessions(userId);
+    clearRefreshCookie(res);
 
     const response: ApiResponse = {
       success: true,
@@ -379,7 +423,6 @@ export const changePasswordController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Change password controller error:', error);
     next(error);
   }
 };

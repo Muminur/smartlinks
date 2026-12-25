@@ -1,10 +1,14 @@
 import dns from 'dns/promises';
 import crypto from 'crypto';
-import axios from 'axios';
+import axios, { AxiosError } from 'axios';
 import * as tls from 'tls';
 import Domain, { IDomainDocument } from '../models/domain.model';
-import User from '../models/user.model';
-import { Types } from 'mongoose';
+import User, { IUserDocument } from '../models/user.model';
+import AuditLog from '../models/auditLog.model';
+import { isValidObjectId, Types } from 'mongoose';
+import { UserRole } from '../types';
+import { invalidateDomainHostCache } from './domainHost.service';
+import { getPlanLimits } from './planSeed.service';
 import { logger } from '../utils/logger';
 import {
   NotFoundError,
@@ -12,6 +16,53 @@ import {
   ForbiddenError,
   ConflictError,
 } from '../utils/errorHandler';
+import {
+  assertSafeUrl,
+  guardedLookup,
+  isPublicAddress,
+  safeRequestConfig,
+} from '../utils/safeHttp';
+
+const OUTBOUND_TIMEOUT_MS = 5000;
+const MAX_VERIFICATION_FILE_BYTES = 4096;
+const VERIFICATION_FILE_PATH = '/.well-known/domain-verification.txt';
+
+export const TRANSFER_ADMIN_ONLY =
+  'Domain transfers are handled by our support team. Please contact support to transfer a domain.';
+
+/** The only fields a domain's owner may change; everything else is managed by the server */
+const EDITABLE_FIELDS = ['isActive', 'sslEnabled'] as const;
+
+/** Names that never belong to a public website: reserved by RFC or used on internal networks */
+const INTERNAL_TLDS = new Set([
+  'arpa', 'corp', 'example', 'home', 'internal', 'intranet', 'invalid', 'lan', 'local',
+  'localdomain', 'localhost', 'onion', 'private', 'test',
+]);
+
+/**
+ * One answer for every failed connection. Telling blocked, refused and filtered hosts
+ * apart would turn the SSL checks into a port scanner.
+ */
+const TLS_UNREACHABLE = 'Could not establish a secure connection to the domain';
+
+/** The resolver's own retries can take far longer than a request should */
+const withDnsTimeout = async <T>(query: Promise<T>): Promise<T> => {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('DNS query timed out')), OUTBOUND_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([query, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+/**
+ * A certificate subject may carry several CN attributes, which Node reports as an array.
+ */
+const formatCommonName = (commonName: string | string[] | undefined): string | undefined =>
+  Array.isArray(commonName) ? commonName.join(', ') : commonName;
 
 interface CreateDomainData {
   domain: string;
@@ -44,51 +95,53 @@ class DomainService {
    * Add a new custom domain
    */
   async addDomain(userId: string, data: CreateDomainData): Promise<IDomainDocument> {
-    try {
-      // Check if user exists
-      const user = await User.findById(userId);
-      if (!user) {
-        throw new NotFoundError('User not found');
-      }
-
-      // Check if user's plan allows custom domains
-      const plan = user.plan?.type || 'free';
-      if (plan === 'free' || plan === 'pro') {
-        throw new ForbiddenError(
-          'Custom domains are only available for Business and Enterprise plans. Please upgrade your plan.'
-        );
-      }
-
-      // Check if domain already exists
-      const existingDomain = await Domain.findByDomain(data.domain);
-      if (existingDomain) {
-        throw new ConflictError('This domain has already been added');
-      }
-
-      // Generate verification token
-      const verificationToken = this.generateVerificationToken();
-
-      // Create DNS records for verification
-      const dnsRecords = this.generateDNSRecords(data.domain, verificationToken);
-
-      // Create domain
-      const domain = await Domain.create({
-        domain: data.domain.toLowerCase(),
-        userId: new Types.ObjectId(userId),
-        isVerified: false,
-        verificationToken,
-        verificationMethod: data.verificationMethod || 'dns',
-        dnsRecords,
-        sslEnabled: false,
-        isActive: false, // Domain is inactive until verified
-      });
-
-      logger.info(`Domain ${data.domain} added by user ${userId}`);
-      return domain;
-    } catch (error) {
-      logger.error('Add domain error:', error);
-      throw error;
+    // Check if user exists
+    const user = await User.findById(userId);
+    if (!user) {
+      throw new NotFoundError('User not found');
     }
+
+    // Check if user's plan allows custom domains
+    if (!this.allowsCustomDomains(user)) {
+      throw new ForbiddenError(
+        'Custom domains are only available for Business and Enterprise plans. Please upgrade your plan.'
+      );
+    }
+
+    const hostname = String(data.domain).trim().toLowerCase();
+    this.assertPublicHostname(hostname);
+
+    // Check if domain already exists
+    const existingDomain = await Domain.findByDomain(hostname);
+    if (existingDomain) {
+      throw new ConflictError('This domain has already been added');
+    }
+
+    // Generate verification token
+    const verificationToken = this.generateVerificationToken();
+
+    // Create DNS records for verification
+    const dnsRecords = this.generateDNSRecords(hostname, verificationToken);
+
+    // Create domain
+    const domain = await Domain.create({
+      domain: hostname,
+      userId: new Types.ObjectId(userId),
+      isVerified: false,
+      verificationToken,
+      verificationMethod: data.verificationMethod || 'dns',
+      dnsRecords,
+      sslEnabled: false,
+      isActive: false, // Domain is inactive until verified
+    });
+
+    logger.info(`Domain ${hostname} added by user ${userId}`);
+    return domain;
+  }
+
+  private allowsCustomDomains(user: IUserDocument): boolean {
+    const plan = user.plan?.type || 'free';
+    return plan !== 'free' && plan !== 'pro';
   }
 
   /**
@@ -106,73 +159,63 @@ class DomainService {
       pages: number;
     };
   }> {
-    try {
-      const page = filters.page || 1;
-      const limit = filters.limit || 20;
-      const sortBy = filters.sortBy || 'createdAt';
-      const order = filters.order || 'desc';
+    const page = filters.page || 1;
+    const limit = filters.limit || 20;
+    const sortBy = filters.sortBy || 'createdAt';
+    const order = filters.order || 'desc';
 
-      // Build query
-      const query: Record<string, unknown> = { userId: new Types.ObjectId(userId) };
+    // Build query
+    const query: Record<string, unknown> = { userId: new Types.ObjectId(userId) };
 
-      if (filters.isVerified !== undefined) {
-        query.isVerified = filters.isVerified;
-      }
-
-      if (filters.isActive !== undefined) {
-        query.isActive = filters.isActive;
-      }
-
-      // Execute query with pagination
-      const skip = (page - 1) * limit;
-      const sortOrder = order === 'asc' ? 1 : -1;
-
-      const [domains, total] = await Promise.all([
-        Domain.find(query)
-          .sort({ [sortBy]: sortOrder })
-          .skip(skip)
-          .limit(limit),
-        Domain.countDocuments(query),
-      ]);
-
-      const pages = Math.ceil(total / limit);
-
-      return {
-        data: domains,
-        pagination: {
-          page,
-          limit,
-          total,
-          pages,
-        },
-      };
-    } catch (error) {
-      logger.error('Get user domains error:', error);
-      throw error;
+    if (filters.isVerified !== undefined) {
+      query.isVerified = filters.isVerified;
     }
+
+    if (filters.isActive !== undefined) {
+      query.isActive = filters.isActive;
+    }
+
+    // Execute query with pagination
+    const skip = (page - 1) * limit;
+    const sortOrder = order === 'asc' ? 1 : -1;
+
+    const [domains, total] = await Promise.all([
+      Domain.find(query)
+        .sort({ [sortBy]: sortOrder })
+        .skip(skip)
+        .limit(limit),
+      Domain.countDocuments(query),
+    ]);
+
+    const pages = Math.ceil(total / limit);
+
+    return {
+      data: domains,
+      pagination: {
+        page,
+        limit,
+        total,
+        pages,
+      },
+    };
   }
 
   /**
    * Get single domain by ID
    */
   async getDomainById(domainId: string, userId: string): Promise<IDomainDocument> {
-    try {
-      const domain = await Domain.findById(domainId);
+    const domain = await Domain.findById(domainId);
 
-      if (!domain) {
-        throw new NotFoundError('Domain not found');
-      }
-
-      // Verify ownership
-      if (domain.userId.toString() !== userId) {
-        throw new ForbiddenError('You do not have permission to access this domain');
-      }
-
-      return domain;
-    } catch (error) {
-      logger.error('Get domain by ID error:', error);
-      throw error;
+    if (!domain) {
+      throw new NotFoundError('Domain not found');
     }
+
+    // Verify ownership
+    if (domain.userId.toString() !== userId) {
+      throw new ForbiddenError('You do not have permission to access this domain');
+    }
+
+    return domain;
   }
 
   /**
@@ -183,93 +226,100 @@ class DomainService {
     userId: string,
     updateData: Partial<IDomainDocument>
   ): Promise<IDomainDocument> {
-    try {
-      const domain = await this.getDomainById(domainId, userId);
+    const domain = await this.getDomainById(domainId, userId);
 
-      // Prevent updating immutable fields
-      const forbiddenFields = ['domain', 'userId', 'verificationToken', 'isVerified'];
-      const hasForbiddenFields = forbiddenFields.some((field) => field in updateData);
-
-      if (hasForbiddenFields) {
-        throw new ValidationError(
-          `Cannot update the following fields: ${forbiddenFields.join(', ')}`
-        );
-      }
-
-      // Update domain
-      Object.assign(domain, updateData);
-      await domain.save();
-
-      logger.info(`Domain ${domainId} updated by user ${userId}`);
-      return domain;
-    } catch (error) {
-      logger.error('Update domain error:', error);
-      throw error;
+    if (!updateData || typeof updateData !== 'object' || Array.isArray(updateData)) {
+      throw new ValidationError('Invalid domain settings');
     }
+
+    const isEditable = (field: string): boolean =>
+      (EDITABLE_FIELDS as readonly string[]).includes(field);
+    if (!Object.keys(updateData).every(isEditable)) {
+      throw new ValidationError(
+        `Only the following fields can be updated: ${EDITABLE_FIELDS.join(', ')}`
+      );
+    }
+
+    const { isActive, sslEnabled } = updateData;
+    for (const value of [isActive, sslEnabled]) {
+      if (value !== undefined && typeof value !== 'boolean') {
+        throw new ValidationError('Domain settings must be true or false');
+      }
+    }
+
+    // Owners may switch these off freely, but on only once the server has checked them
+    if (isActive && !domain.isVerified) {
+      throw new ValidationError('Domain must be verified before it can be activated');
+    }
+    if (sslEnabled && !domain.sslCertificate?.expiresAt) {
+      throw new ValidationError('Validate the SSL certificate before enabling SSL');
+    }
+
+    // Update domain
+    if (isActive !== undefined) domain.isActive = isActive;
+    if (sslEnabled !== undefined) domain.sslEnabled = sslEnabled;
+    await domain.save();
+    invalidateDomainHostCache();
+
+    logger.info(`Domain ${domainId} updated by user ${userId}`);
+    return domain;
   }
 
   /**
    * Delete domain
    */
   async deleteDomain(domainId: string, userId: string): Promise<void> {
-    try {
-      const domain = await this.getDomainById(domainId, userId);
+    const domain = await this.getDomainById(domainId, userId);
 
-      await domain.deleteOne();
+    await domain.deleteOne();
+    invalidateDomainHostCache();
 
-      logger.info(`Domain ${domainId} deleted by user ${userId}`);
-    } catch (error) {
-      logger.error('Delete domain error:', error);
-      throw error;
-    }
+    logger.info(`Domain ${domainId} deleted by user ${userId}`);
   }
 
   /**
    * Verify domain DNS records
    */
   async verifyDomain(domainId: string, userId: string): Promise<IDomainDocument> {
-    try {
-      const domain = await this.getDomainById(domainId, userId);
+    const domain = await this.getDomainById(domainId, userId);
 
-      if (domain.isVerified) {
-        throw new ValidationError('Domain is already verified');
-      }
-
-      let verified = false;
-
-      // Verify based on verification method
-      switch (domain.verificationMethod) {
-        case 'dns':
-          verified = await this.verifyDNSRecords(domain);
-          break;
-        case 'http':
-          verified = await this.verifyHTTPFile(domain);
-          break;
-        case 'email':
-          // Email verification is handled separately (e.g., user clicks link in email)
-          throw new ValidationError('Email verification must be confirmed via email link');
-        default:
-          throw new ValidationError('Invalid verification method');
-      }
-
-      if (verified) {
-        // Mark domain as verified
-        await domain.markAsVerified();
-        domain.isActive = true;
-        await domain.save();
-
-        logger.info(`Domain ${domain.domain} verified successfully`);
-      } else {
-        throw new ValidationError(
-          'DNS verification failed. Please ensure DNS records are correctly configured and propagated.'
-        );
-      }
-
-      return domain;
-    } catch (error) {
-      logger.error('Verify domain error:', error);
-      throw error;
+    if (domain.isVerified) {
+      throw new ValidationError('Domain is already verified');
     }
+    this.assertPublicHostname(domain.domain);
+
+    let failure: string | null;
+
+    // Verify based on verification method
+    switch (domain.verificationMethod) {
+      case 'dns':
+        failure = (await this.verifyDNSRecords(domain))
+          ? null
+          : 'DNS verification failed. Please ensure DNS records are correctly configured and propagated.';
+        break;
+      case 'http':
+        failure = await this.verifyHTTPFile(domain);
+        break;
+      case 'email':
+        // Email verification is handled separately (e.g., user clicks link in email)
+        throw new ValidationError('Email verification must be confirmed via email link');
+      default:
+        throw new ValidationError('Invalid verification method');
+    }
+
+    if (!failure) {
+      // Mark domain as verified
+      await domain.markAsVerified();
+      domain.isActive = true;
+      await domain.save();
+      invalidateDomainHostCache();
+
+      logger.info(`Domain ${domain.domain} verified successfully`);
+    } else {
+      throw new ValidationError(failure);
+    }
+
+    return domain;
   }
 
   /**
@@ -282,46 +332,43 @@ class DomainService {
     domain: IDomainDocument;
     verificationResults: DNSVerificationResult[];
   }> {
-    try {
-      const domain = await this.getDomainById(domainId, userId);
+    const domain = await this.getDomainById(domainId, userId);
 
-      // Check current DNS records
-      const verificationResults: DNSVerificationResult[] = [];
+    this.assertPublicHostname(domain.domain);
 
-      for (const record of domain.dnsRecords) {
-        let result: DNSVerificationResult;
+    // Check current DNS records
+    const verificationResults: DNSVerificationResult[] = [];
 
-        switch (record.type) {
-          case 'TXT':
-            result = await this.checkTXTRecord(domain.domain, record.value);
-            break;
-          case 'A':
-            result = await this.checkARecord(domain.domain, record.value);
-            break;
-          case 'CNAME':
-            result = await this.checkCNAMERecord(domain.domain, record.value);
-            break;
-          default:
-            result = {
-              verified: false,
-              recordType: record.type,
-              expectedValue: record.value,
-              actualValue: null,
-              message: 'Unknown record type',
-            };
-        }
+    for (const record of domain.dnsRecords) {
+      let result: DNSVerificationResult;
 
-        verificationResults.push(result);
+      switch (record.type) {
+        case 'TXT':
+          result = await this.checkTXTRecord(domain.domain, record.value);
+          break;
+        case 'A':
+          result = await this.checkARecord(domain.domain, record.value);
+          break;
+        case 'CNAME':
+          result = await this.checkCNAMERecord(domain.domain, record.value);
+          break;
+        default:
+          result = {
+            verified: false,
+            recordType: record.type,
+            expectedValue: record.value,
+            actualValue: null,
+            message: 'Unknown record type',
+          };
       }
 
-      return {
-        domain,
-        verificationResults,
-      };
-    } catch (error) {
-      logger.error('Get domain verification status error:', error);
-      throw error;
+      verificationResults.push(result);
     }
+
+    return {
+      domain,
+      verificationResults,
+    };
   }
 
   /**
@@ -338,25 +385,23 @@ class DomainService {
     domain: string,
     verificationToken: string
   ): Array<{ type: 'A' | 'CNAME' | 'TXT'; name: string; value: string; verified: boolean }> {
-    // Get server IP (in production, this should be your actual server IP)
-    const serverIP = process.env.SERVER_IP || '0.0.0.0';
-    const baseHost = process.env.BASE_HOST || 'tinyurl.com';
+    // Without SERVER_IP there is no address to give: the A record is left out
+    const serverIP = process.env.SERVER_IP?.trim();
+    // Where customers point their domain: BASE_HOST, else the host that serves short links
+    const baseHost = process.env.BASE_HOST || (process.env.SHORT_DOMAIN || 'localhost').split(':')[0];
 
     return [
       {
-        type: 'TXT',
+        type: 'TXT' as const,
         name: `_verification.${domain}`,
         value: verificationToken,
         verified: false,
       },
+      ...(serverIP
+        ? [{ type: 'A' as const, name: domain, value: serverIP, verified: false }]
+        : []),
       {
-        type: 'A',
-        name: domain,
-        value: serverIP,
-        verified: false,
-      },
-      {
-        type: 'CNAME',
+        type: 'CNAME' as const,
         name: `www.${domain}`,
         value: baseHost,
         verified: false,
@@ -365,34 +410,11 @@ class DomainService {
   }
 
   /**
-   * Verify all DNS records
+   * Verify ownership through DNS. The token is compared with the one issued for the
+   * domain, not with the stored records, which used to be editable by users.
    */
   private async verifyDNSRecords(domain: IDomainDocument): Promise<boolean> {
-    try {
-      // Check all DNS records
-      const verifications = await Promise.all(
-        domain.dnsRecords.map(async (record) => {
-          switch (record.type) {
-            case 'TXT':
-              return (await this.checkTXTRecord(domain.domain, record.value)).verified;
-            case 'A':
-              return (await this.checkARecord(domain.domain, record.value)).verified;
-            case 'CNAME':
-              return (await this.checkCNAMERecord(domain.domain, record.value)).verified;
-            default:
-              return false;
-          }
-        })
-      );
-
-      // Domain is verified if at least TXT record is verified (most important)
-      // In production, you might want to require all records to be verified
-      const txtVerified = verifications[0]; // TXT record is first in the array
-      return txtVerified;
-    } catch (error) {
-      logger.error('Verify DNS records error:', error);
-      return false;
-    }
+    return (await this.checkTXTRecord(domain.domain, domain.verificationToken)).verified;
   }
 
   /**
@@ -403,7 +425,7 @@ class DomainService {
     expectedValue: string
   ): Promise<DNSVerificationResult> {
     try {
-      const txtRecords = await dns.resolveTxt(`_verification.${domain}`);
+      const txtRecords = await withDnsTimeout(dns.resolveTxt(`_verification.${domain}`));
       const flatRecords = txtRecords.flat();
 
       const found = flatRecords.some((record) => record === expectedValue);
@@ -437,14 +459,18 @@ class DomainService {
     expectedIP: string
   ): Promise<DNSVerificationResult> {
     try {
-      const addresses = await dns.resolve4(domain);
+      const addresses = await withDnsTimeout(dns.resolve4(domain));
       const found = addresses.includes(expectedIP);
 
       return {
         verified: found,
         recordType: 'A',
         expectedValue: expectedIP,
-        actualValue: addresses.join(', ') || null,
+        // Our resolver may see internal zones; those answers are not for users
+        actualValue:
+          addresses
+            .map((ip) => (ip === expectedIP || isPublicAddress(ip) ? ip : '(non-public address)'))
+            .join(', ') || null,
         message: found ? 'A record verified successfully' : 'A record does not point to our server',
       };
     } catch (error) {
@@ -467,7 +493,7 @@ class DomainService {
     expectedValue: string
   ): Promise<DNSVerificationResult> {
     try {
-      const cname = await dns.resolveCname(`www.${domain}`);
+      const cname = await withDnsTimeout(dns.resolveCname(`www.${domain}`));
       const found = cname.includes(expectedValue);
 
       return {
@@ -493,21 +519,43 @@ class DomainService {
 
   /**
    * Verify HTTP file (file-based verification)
+   * @returns What the user has to fix, or null once verified
    */
-  private async verifyHTTPFile(domain: IDomainDocument): Promise<boolean> {
+  private async verifyHTTPFile(domain: IDomainDocument): Promise<string | null> {
+    const verificationUrl = `http://${domain.domain}${VERIFICATION_FILE_PATH}`;
+    const wrongContent = `File verification failed: ${verificationUrl} does not contain the verification token. The file must contain only the token.`;
+
     try {
-      const verificationUrl = `http://${domain.domain}/.well-known/domain-verification.txt`;
+      assertSafeUrl(verificationUrl);
 
       const response = await axios.get(verificationUrl, {
-        timeout: 10000,
         validateStatus: (status: number) => status === 200,
+        ...safeRequestConfig({
+          totalTimeoutMs: OUTBOUND_TIMEOUT_MS,
+          maxResponseBytes: MAX_VERIFICATION_FILE_BYTES,
+        }),
       });
 
-      const content = response.data.trim();
-      return content === domain.verificationToken;
+      return String(response.data).trim() === domain.verificationToken ? null : wrongContent;
     } catch (error) {
-      logger.warn(`HTTP verification failed for ${domain.domain}:`, error);
-      return false;
+      const { message, code, response } = error as AxiosError;
+      logger.warn(`HTTP verification failed for ${domain.domain}: ${message}`);
+
+      if (response) {
+        const { status } = response;
+        if (status === 404 || status === 410) {
+          return `File verification failed: the file was not found at ${verificationUrl}.`;
+        }
+        if (status >= 300 && status < 400) {
+          return `File verification failed: ${verificationUrl} redirects elsewhere. It must be served directly over plain HTTP.`;
+        }
+        return `File verification failed: ${verificationUrl} must answer with status 200.`;
+      }
+      if (code === 'ERR_BAD_RESPONSE') {
+        return wrongContent; // Larger than any token
+      }
+      // One answer for blocked, unresolvable, refused and silent hosts, see TLS_UNREACHABLE
+      return `File verification failed: ${domain.domain} could not be reached from the public internet over HTTP within ${OUTBOUND_TIMEOUT_MS / 1000} seconds.`;
     }
   }
 
@@ -532,11 +580,16 @@ class DomainService {
     message?: string;
     error?: string;
   }> {
+    if (!this.isPublicHostname(domain)) {
+      return { valid: false, error: TLS_UNREACHABLE, message: TLS_UNREACHABLE };
+    }
+
     return new Promise((resolve) => {
       const options = {
         host: domain,
         port: 443,
         servername: domain,
+        lookup: guardedLookup, // Refuses non-public addresses
         rejectUnauthorized: false, // Allow self-signed certs for inspection
       };
 
@@ -574,7 +627,7 @@ class DomainService {
           resolve({
             valid: !expired && !notYetValid,
             issuer: issuerStr,
-            subject: cert.subject?.CN || domain,
+            subject: formatCommonName(cert.subject?.CN) || domain,
             validFrom,
             expiresAt: validTo,
             expired,
@@ -595,24 +648,13 @@ class DomainService {
         }
       });
 
-      socket.on('error', (error: Error) => {
+      const unreachable = (error: Error): void => {
+        logger.debug(`SSL check failed for ${domain}: ${error.message}`);
         socket.destroy();
-        resolve({
-          valid: false,
-          error: error.message,
-          message: `SSL connection failed: ${error.message}`,
-        });
-      });
-
-      // Timeout after 10 seconds
-      socket.setTimeout(10000, () => {
-        socket.destroy();
-        resolve({
-          valid: false,
-          error: 'Connection timeout',
-          message: 'SSL connection timed out after 10 seconds',
-        });
-      });
+        resolve({ valid: false, error: TLS_UNREACHABLE, message: TLS_UNREACHABLE });
+      };
+      socket.on('error', unreachable);
+      socket.setTimeout(OUTBOUND_TIMEOUT_MS, () => unreachable(new Error('timed out')));
     });
   }
 
@@ -628,11 +670,14 @@ class DomainService {
     fingerprint?: string;
     alternativeNames: string[];
   }> {
+    this.assertPublicHostname(domain);
+
     return new Promise((resolve, reject) => {
       const options = {
         host: domain,
         port: 443,
         servername: domain,
+        lookup: guardedLookup, // Refuses non-public addresses
         rejectUnauthorized: false,
       };
 
@@ -650,7 +695,7 @@ class DomainService {
             ? `${cert.issuer.CN || ''} (${cert.issuer.O || 'Unknown'})`
             : 'Unknown';
 
-          const subjectStr = cert.subject?.CN || domain;
+          const subjectStr = formatCommonName(cert.subject?.CN) || domain;
 
           // Extract alternative names from subjectaltname
           const altNames: string[] = [];
@@ -685,15 +730,13 @@ class DomainService {
         }
       });
 
-      socket.on('error', (error: Error) => {
+      const unreachable = (error: Error): void => {
+        logger.debug(`SSL check failed for ${domain}: ${error.message}`);
         socket.destroy();
-        reject(new ValidationError(`SSL connection failed: ${error.message}`));
-      });
-
-      socket.setTimeout(10000, () => {
-        socket.destroy();
-        reject(new ValidationError('SSL connection timed out'));
-      });
+        reject(new ValidationError(TLS_UNREACHABLE));
+      };
+      socket.on('error', unreachable);
+      socket.setTimeout(OUTBOUND_TIMEOUT_MS, () => unreachable(new Error('timed out')));
     });
   }
 
@@ -708,42 +751,37 @@ class DomainService {
     autoRenewEnabled?: boolean;
     message: string;
   }> {
-    try {
-      const domain = await Domain.findById(domainId);
+    const domain = await Domain.findById(domainId);
 
-      if (!domain) {
-        throw new NotFoundError('Domain not found');
-      }
-
-      if (!domain.sslCertificate || !domain.sslCertificate.expiresAt) {
-        return {
-          expiring: false,
-          hasSSL: false,
-          message: 'No SSL certificate configured for this domain',
-        };
-      }
-
-      const now = new Date();
-      const expiresAt = domain.sslCertificate.expiresAt;
-      const msUntilExpiration = expiresAt.getTime() - now.getTime();
-      const daysUntilExpiration = Math.ceil(msUntilExpiration / (1000 * 60 * 60 * 24));
-
-      const expiring = domain.isExpiringSoon();
-
-      return {
-        expiring,
-        hasSSL: true,
-        daysUntilExpiration,
-        expiresAt,
-        autoRenewEnabled: domain.sslCertificate.autoRenew,
-        message: expiring
-          ? `SSL certificate expires in ${daysUntilExpiration} days`
-          : 'SSL certificate is valid',
-      };
-    } catch (error) {
-      logger.error('Check SSL expiration error:', error);
-      throw error;
+    if (!domain) {
+      throw new NotFoundError('Domain not found');
     }
+
+    if (!domain.sslCertificate || !domain.sslCertificate.expiresAt) {
+      return {
+        expiring: false,
+        hasSSL: false,
+        message: 'No SSL certificate configured for this domain',
+      };
+    }
+
+    const now = new Date();
+    const expiresAt = domain.sslCertificate.expiresAt;
+    const msUntilExpiration = expiresAt.getTime() - now.getTime();
+    const daysUntilExpiration = Math.ceil(msUntilExpiration / (1000 * 60 * 60 * 24));
+
+    const expiring = domain.isExpiringSoon();
+
+    return {
+      expiring,
+      hasSSL: true,
+      daysUntilExpiration,
+      expiresAt,
+      autoRenewEnabled: domain.sslCertificate.autoRenew,
+      message: expiring
+        ? `SSL certificate expires in ${daysUntilExpiration} days`
+        : 'SSL certificate is valid',
+    };
   }
 
   /**
@@ -756,46 +794,41 @@ class DomainService {
     rootDomain?: string;
     message?: string;
   }> {
-    try {
-      // Normalize domain
-      const normalizedDomain = domain.toLowerCase().trim();
+    // Normalize domain
+    const normalizedDomain = domain.toLowerCase().trim();
 
-      // Validate domain format
-      if (!this.isValidDomain(normalizedDomain)) {
-        throw new ValidationError('Invalid domain format');
-      }
-
-      // Check for wildcards
-      if (normalizedDomain.includes('*')) {
-        throw new ValidationError('Wildcard domains are not supported');
-      }
-
-      // Check if domain exists
-      const existingDomain = await Domain.findByDomain(normalizedDomain);
-
-      if (existingDomain) {
-        return {
-          available: false,
-          domain: normalizedDomain,
-          message: 'This domain has already been registered in our system',
-        };
-      }
-
-      // Check if subdomain
-      const isSubdomain = this.getSubdomainDepth(normalizedDomain) > 0;
-      const rootDomain = isSubdomain ? this.extractRootDomain(normalizedDomain) : normalizedDomain;
-
-      return {
-        available: true,
-        domain: normalizedDomain,
-        isSubdomain,
-        rootDomain,
-        message: 'Domain is available',
-      };
-    } catch (error) {
-      logger.error('Check domain availability error:', error);
-      throw error;
+    // Validate domain format
+    if (!this.isValidDomain(normalizedDomain)) {
+      throw new ValidationError('Invalid domain format');
     }
+
+    // Check for wildcards
+    if (normalizedDomain.includes('*')) {
+      throw new ValidationError('Wildcard domains are not supported');
+    }
+
+    // Check if domain exists
+    const existingDomain = await Domain.findByDomain(normalizedDomain);
+
+    if (existingDomain) {
+      return {
+        available: false,
+        domain: normalizedDomain,
+        message: 'This domain has already been registered in our system',
+      };
+    }
+
+    // Check if subdomain
+    const isSubdomain = this.getSubdomainDepth(normalizedDomain) > 0;
+    const rootDomain = isSubdomain ? this.extractRootDomain(normalizedDomain) : normalizedDomain;
+
+    return {
+      available: true,
+      domain: normalizedDomain,
+      isSubdomain,
+      rootDomain,
+      message: 'Domain is available',
+    };
   }
 
   /**
@@ -819,6 +852,27 @@ class DomainService {
     if (domain.endsWith('-')) return false;
 
     return true;
+  }
+
+  /**
+   * Whether a name can belong to a public website. Rules out IP addresses in any
+   * notation, single labels and internal names; where a name resolves to is checked
+   * when connecting.
+   */
+  private isPublicHostname(hostname: string): boolean {
+    const tld = hostname.slice(hostname.lastIndexOf('.') + 1);
+    return (
+      hostname.length <= 253 &&
+      this.isValidDomain(hostname) &&
+      /^([a-z]{2,63}|xn--[a-z0-9-]{2,59})$/.test(tld) &&
+      !INTERNAL_TLDS.has(tld)
+    );
+  }
+
+  private assertPublicHostname(hostname: string): void {
+    if (!this.isPublicHostname(hostname)) {
+      throw new ValidationError('Please provide a valid public domain name');
+    }
   }
 
   /**
@@ -849,55 +903,229 @@ class DomainService {
   }
 
   /**
-   * Transfer domain ownership to another user
+   * Transfer a domain on behalf of an administrator. This is the only entry point for
+   * requests: without the recipient's consent, a transfer needs someone accountable.
+   */
+  async transferDomainAsAdmin(
+    adminUserId: string,
+    domainId: string,
+    toUserId: string,
+    context: { ipAddress?: string; userAgent?: string } = {}
+  ): Promise<IDomainDocument> {
+    const admin = await User.findById(adminUserId).select('role isBanned');
+    if (admin?.role !== UserRole.ADMIN || admin.isBanned) {
+      throw new ForbiddenError(TRANSFER_ADMIN_ONLY);
+    }
+    if (typeof toUserId !== 'string' || !isValidObjectId(toUserId)) {
+      throw new ValidationError('Invalid target user ID');
+    }
+
+    const domain = await Domain.findById(domainId);
+    if (!domain) {
+      throw new NotFoundError('Domain not found');
+    }
+    const fromUserId = domain.userId.toString();
+    if (fromUserId === toUserId.toLowerCase()) {
+      throw new ValidationError('The target user already owns this domain');
+    }
+
+    const recipient = await User.findById(toUserId);
+    if (!recipient) {
+      throw new NotFoundError('Target user not found');
+    }
+    if (!this.allowsCustomDomains(recipient)) {
+      throw new ValidationError(
+        'The target user needs a Business or Enterprise plan to own a custom domain'
+      );
+    }
+
+    const transferred = await this.transferDomain(domainId, fromUserId, toUserId);
+
+    try {
+      await AuditLog.create({
+        event: 'DOMAIN_TRANSFERRED',
+        performedBy: new Types.ObjectId(adminUserId),
+        targetType: 'domain',
+        targetId: domainId,
+        details: { domain: domain.domain, fromUserId, toUserId },
+        ipAddress: context.ipAddress,
+        userAgent: context.userAgent?.slice(0, 500),
+      });
+    } catch (error) {
+      // The transfer is done and cannot be failed any more
+      logger.error(`AUDIT FAILURE: DOMAIN_TRANSFERRED on ${domainId} by ${adminUserId}:`, error);
+    }
+
+    return transferred;
+  }
+
+  /**
+   * Move a domain and its owner's links to another user. Performs no authorization of
+   * the caller: requests must go through transferDomainAsAdmin.
    */
   async transferDomain(
     domainId: string,
     fromUserId: string,
     toUserId: string
   ): Promise<IDomainDocument> {
+    if (typeof toUserId !== 'string' || !isValidObjectId(toUserId)) {
+      throw new ValidationError('Invalid target user ID');
+    }
+
+    // Find domain
+    const domain = await Domain.findById(domainId);
+    if (!domain) {
+      throw new NotFoundError('Domain not found');
+    }
+
+    // Verify fromUser exists and owns the domain
+    const fromUser = await User.findById(fromUserId);
+    if (!fromUser) {
+      throw new ForbiddenError('You do not have permission to transfer this domain');
+    }
+
+    if (domain.userId.toString() !== fromUserId) {
+      throw new ForbiddenError('You do not have permission to transfer this domain');
+    }
+
+    // Verify toUser exists
+    const toUser = await User.findById(toUserId);
+    if (!toUser) {
+      throw new NotFoundError('Target user not found');
+    }
+
+    // Only the current owner's links move along. Other users may have links with the
+    // same domain name, and a domain can be added before it is verified.
+    const Link = (await import('../models/link.model')).default;
+    const ownLinks = {
+      domain: domain.domain,
+      userId: new Types.ObjectId(fromUserId),
+    };
+    const movedLinks = (await Link.find(ownLinks, 'slug isActive', { lean: true })) ?? [];
+
+    // Room for the active links is taken before anything moves
+    let reserved = movedLinks.filter((link) => link.isActive).length;
+    await this.reserveLinkSlots(toUser, reserved);
+
+    // Transfer domain ownership
+    domain.userId = new Types.ObjectId(toUserId);
     try {
-      // Find domain
-      const domain = await Domain.findById(domainId);
-      if (!domain) {
-        throw new NotFoundError('Domain not found');
-      }
-
-      // Verify fromUser exists and owns the domain
-      const fromUser = await User.findById(fromUserId);
-      if (!fromUser) {
-        throw new ForbiddenError('You do not have permission to transfer this domain');
-      }
-
-      if (domain.userId.toString() !== fromUserId) {
-        throw new ForbiddenError('You do not have permission to transfer this domain');
-      }
-
-      // Verify toUser exists
-      const toUser = await User.findById(toUserId);
-      if (!toUser) {
-        throw new NotFoundError('Target user not found');
-      }
-
-      // Transfer domain ownership
-      domain.userId = new Types.ObjectId(toUserId);
       await domain.save();
-
-      // Transfer all links using this domain to the new owner
-      const Link = (await import('../models/link.model')).default;
-      await Link.updateMany(
-        { domain: domain.domain },
-        { $set: { userId: new Types.ObjectId(toUserId) } }
-      );
-
-      logger.info(
-        `Domain ${domain.domain} transferred from user ${fromUserId} to user ${toUserId}`
-      );
-
-      return domain;
     } catch (error) {
-      logger.error('Transfer domain error:', error);
+      await this.releaseLinkSlots(toUserId, reserved);
       throw error;
+    }
+
+    try {
+      await Link.updateMany(ownLinks, { $set: { userId: new Types.ObjectId(toUserId) } });
+
+      if (movedLinks.length > 0) {
+        // The owner may have switched links on or off since they were listed
+        const active = await Link.countDocuments({
+          _id: { $in: movedLinks.map((link) => link._id) },
+          isActive: true,
+        });
+        if (active !== reserved) {
+          await this.adjustLinkCount(toUserId, active - reserved);
+          reserved = active;
+        }
+        await this.adjustLinkCount(fromUserId, -active);
+      }
+    } catch (error) {
+      // Undone by hand: transactions need a replica set, which is not a requirement here
+      domain.userId = ownLinks.userId;
+      const undone = await Promise.allSettled([
+        domain.save(),
+        Link.updateMany(
+          { _id: { $in: movedLinks.map((link) => link._id) } },
+          { $set: { userId: ownLinks.userId } }
+        ),
+        this.adjustLinkCount(toUserId, -reserved),
+      ]);
+      if (undone.some(({ status }) => status === 'rejected')) {
+        logger.error(`Transfer of ${domain.domain} failed and could not be fully undone`, undone);
+      }
+      throw error;
+    } finally {
+      // Moved or moved back: redirects must see where the domain and its links ended up
+      invalidateDomainHostCache();
+    }
+
+    await this.forgetPreviousOwner(movedLinks, [fromUserId, toUserId]);
+
+    logger.info(
+      `Domain ${domain.domain} transferred from user ${fromUserId} to user ${toUserId}`
+    );
+
+    return domain;
+  }
+
+  /**
+   * Adjust a user's link count, the number of their ACTIVE links. Same rules as in
+   * LinkService: atomic, never below zero, and only within the `limit` if there is one.
+   * Returns whether it was applied.
+   */
+  private async adjustLinkCount(userId: string, delta: number, limit = Infinity): Promise<boolean> {
+    if (delta === 0) return true;
+    const count = { $ifNull: ['$quota.linksCreated', 0] };
+    const withinLimit =
+      limit === Infinity ? {} : { $expr: { $lte: [{ $add: [count, delta] }, limit] } };
+    const result = await User.updateOne({ _id: userId, ...withinLimit }, [
+      { $set: { 'quota.linksCreated': { $max: [0, { $add: [count, delta] }] } } },
+    ]);
+    return result.matchedCount > 0;
+  }
+
+  private async reserveLinkSlots(user: IUserDocument, slots: number): Promise<void> {
+    if (slots === 0) return;
+    const userId = String(user._id);
+    const { linksLimit } = getPlanLimits(user.plan?.type || 'free');
+    if (await this.adjustLinkCount(userId, slots, linksLimit)) return;
+
+    const current = await User.findById(userId).select('quota.linksCreated').lean();
+    const missing = Math.max(1, (current?.quota?.linksCreated ?? 0) + slots - linksLimit);
+    throw new ConflictError(
+      `The domain has ${slots} active links, but the target user's plan allows ${linksLimit}. ` +
+        `They need ${missing} more free slot${missing === 1 ? '' : 's'}.`
+    );
+  }
+
+  /** Runs while another error is being handled, which must not be hidden */
+  private async releaseLinkSlots(userId: string, slots: number): Promise<void> {
+    try {
+      await this.adjustLinkCount(userId, -slots);
+    } catch (error) {
+      logger.error(`Could not give back ${slots} link slots to user ${userId}:`, error);
+    }
+  }
+
+  /**
+   * Cached links and live subscriptions still name the previous owner, who would keep
+   * receiving the clicks. The transfer itself is done, so failures are only logged.
+   */
+  private async forgetPreviousOwner(
+    links: Array<{ _id: unknown; slug: string }>,
+    userIds: string[]
+  ): Promise<void> {
+    try {
+      const { CacheService } = await import('./cache.service');
+      const { websocketService } = await import('./websocket.service');
+      const batchSize = 50;
+      for (let i = 0; i < links.length; i += batchSize) {
+        await Promise.all(
+          links.slice(i, i + batchSize).map(async (link) => {
+            await CacheService.invalidateLinkCache(link.slug);
+            await CacheService.invalidateLinkByIdCache(String(link._id));
+            websocketService.dropLinkSubscribers(String(link._id));
+          })
+        );
+      }
+      for (const userId of userIds) {
+        await CacheService.invalidateUserLinksCache(userId);
+        await CacheService.invalidateUserAnalyticsCache(userId);
+      }
+    } catch (error) {
+      logger.warn('Could not clear the previous owner of transferred links:', error);
     }
   }
 
@@ -915,105 +1143,100 @@ class DomainService {
     topLinks: Array<{ linkId: Types.ObjectId; clicks: number; slug: string }>;
     clickTrend: Array<{ date: string; count: number }>;
   }> {
-    try {
-      // Find domain and verify ownership
-      const domain = await Domain.findById(domainId);
-      if (!domain) {
-        throw new NotFoundError('Domain not found');
-      }
-
-      if (domain.userId.toString() !== userId) {
-        throw new ForbiddenError('You do not have permission to access this domain');
-      }
-
-      // Find all links for this domain
-      const Link = (await import('../models/link.model')).default;
-      const links = await Link.find({ domain: domain.domain });
-
-      if (links.length === 0) {
-        return {
-          totalClicks: 0,
-          uniqueVisitors: 0,
-          topLinks: [],
-          clickTrend: [],
-        };
-      }
-
-      const linkIds = links.map((link) => link._id);
-
-      // Build analytics query
-      const Analytics = (await import('../models/analytics.model')).default;
-      const matchQuery: Record<string, unknown> = {
-        linkId: { $in: linkIds },
-      };
-
-      if (startDate || endDate) {
-        matchQuery.timestamp = {};
-        if (startDate) (matchQuery.timestamp as Record<string, unknown>).$gte = startDate;
-        if (endDate) (matchQuery.timestamp as Record<string, unknown>).$lte = endDate;
-      }
-
-      // Aggregate analytics data
-      const analyticsData = await Analytics.aggregate([
-        { $match: matchQuery },
-        {
-          $group: {
-            _id: '$linkId',
-            totalClicks: { $sum: 1 },
-            uniqueVisitors: { $addToSet: '$ip' },
-          },
-        },
-        {
-          $project: {
-            _id: 1,
-            totalClicks: 1,
-            uniqueVisitors: { $size: '$uniqueVisitors' },
-          },
-        },
-        { $sort: { totalClicks: -1 } },
-      ]);
-
-      // Calculate total stats
-      const totalClicks = analyticsData.reduce((sum, item) => sum + item.totalClicks, 0);
-      const allUniqueIPs = new Set<string>();
-
-      // Get all analytics to calculate unique visitors across all links
-      const allAnalytics = await Analytics.find(matchQuery);
-      allAnalytics.forEach((a) => allUniqueIPs.add(a.ip));
-
-      // Build top links with slug information
-      const topLinks = analyticsData.map((item) => {
-        const link = links.find((l) => (l._id as Types.ObjectId).toString() === item._id.toString());
-        return {
-          linkId: item._id,
-          clicks: item.totalClicks,
-          slug: link?.slug || 'unknown',
-        };
-      });
-
-      // Build click trend by date
-      const clicksByDate: Record<string, number> = {};
-      allAnalytics.forEach((a) => {
-        const date = new Date(a.timestamp).toISOString().split('T')[0];
-        clicksByDate[date] = (clicksByDate[date] || 0) + 1;
-      });
-
-      const clickTrend = Object.entries(clicksByDate)
-        .map(([date, count]) => ({ date, count }))
-        .sort((a, b) => a.date.localeCompare(b.date));
-
-      logger.info(`Domain analytics retrieved for ${domain.domain}`);
-
-      return {
-        totalClicks,
-        uniqueVisitors: allUniqueIPs.size,
-        topLinks,
-        clickTrend,
-      };
-    } catch (error) {
-      logger.error('Get domain analytics error:', error);
-      throw error;
+    // Find domain and verify ownership
+    const domain = await Domain.findById(domainId);
+    if (!domain) {
+      throw new NotFoundError('Domain not found');
     }
+
+    if (domain.userId.toString() !== userId) {
+      throw new ForbiddenError('You do not have permission to access this domain');
+    }
+
+    // Find the owner's links for this domain, never those of other users
+    const Link = (await import('../models/link.model')).default;
+    const links = await Link.find({ domain: domain.domain, userId: domain.userId });
+
+    if (links.length === 0) {
+      return {
+        totalClicks: 0,
+        uniqueVisitors: 0,
+        topLinks: [],
+        clickTrend: [],
+      };
+    }
+
+    const linkIds = links.map((link) => link._id);
+
+    // Build analytics query
+    const Analytics = (await import('../models/analytics.model')).default;
+    const matchQuery: Record<string, unknown> = {
+      linkId: { $in: linkIds },
+    };
+
+    if (startDate || endDate) {
+      matchQuery.timestamp = {};
+      if (startDate) (matchQuery.timestamp as Record<string, unknown>).$gte = startDate;
+      if (endDate) (matchQuery.timestamp as Record<string, unknown>).$lte = endDate;
+    }
+
+    // Aggregate analytics data
+    const analyticsData = await Analytics.aggregate([
+      { $match: matchQuery },
+      {
+        $group: {
+          _id: '$linkId',
+          totalClicks: { $sum: 1 },
+          uniqueVisitors: { $addToSet: '$ip' },
+        },
+      },
+      {
+        $project: {
+          _id: 1,
+          totalClicks: 1,
+          uniqueVisitors: { $size: '$uniqueVisitors' },
+        },
+      },
+      { $sort: { totalClicks: -1 } },
+    ]);
+
+    // Calculate total stats
+    const totalClicks = analyticsData.reduce((sum, item) => sum + item.totalClicks, 0);
+    const allUniqueIPs = new Set<string>();
+
+    // Get all analytics to calculate unique visitors across all links
+    const allAnalytics = await Analytics.find(matchQuery);
+    allAnalytics.forEach((a) => allUniqueIPs.add(a.ip));
+
+    // Build top links with slug information
+    const topLinks = analyticsData.map((item) => {
+      const link = links.find((l) => (l._id as Types.ObjectId).toString() === item._id.toString());
+      return {
+        linkId: item._id,
+        clicks: item.totalClicks,
+        slug: link?.slug || 'unknown',
+      };
+    });
+
+    // Build click trend by date
+    const clicksByDate: Record<string, number> = {};
+    allAnalytics.forEach((a) => {
+      const date = new Date(a.timestamp).toISOString().split('T')[0];
+      clicksByDate[date] = (clicksByDate[date] || 0) + 1;
+    });
+
+    const clickTrend = Object.entries(clicksByDate)
+      .map(([date, count]) => ({ date, count }))
+      .sort((a, b) => a.date.localeCompare(b.date));
+
+    logger.info(`Domain analytics retrieved for ${domain.domain}`);
+
+    return {
+      totalClicks,
+      uniqueVisitors: allUniqueIPs.size,
+      topLinks,
+      clickTrend,
+    };
   }
 
   /**
@@ -1024,64 +1247,56 @@ class DomainService {
     isExpired?: boolean;
     daysUntilExpiration: number | null;
   }> {
-    try {
-      const domain = await Domain.findById(domainId);
-      if (!domain) {
-        throw new NotFoundError('Domain not found');
-      }
-
-      // If no SSL certificate, return not expiring
-      if (!domain.sslCertificate || !domain.sslCertificate.expiresAt) {
-        return {
-          isExpiring: false,
-          daysUntilExpiration: null,
-        };
-      }
-
-      const now = new Date();
-      const expiresAt = domain.sslCertificate.expiresAt;
-      const msUntilExpiration = expiresAt.getTime() - now.getTime();
-      const daysUntilExpiration = Math.ceil(msUntilExpiration / (1000 * 60 * 60 * 24));
-
-      const isExpiring = domain.isExpiringSoon();
-      const isExpired = daysUntilExpiration < 0;
-
-      return {
-        isExpiring,
-        isExpired,
-        daysUntilExpiration,
-      };
-    } catch (error) {
-      logger.error('Check domain expiration error:', error);
-      throw error;
+    const domain = await Domain.findById(domainId);
+    if (!domain) {
+      throw new NotFoundError('Domain not found');
     }
+
+    // If no SSL certificate, return not expiring
+    if (!domain.sslCertificate || !domain.sslCertificate.expiresAt) {
+      return {
+        isExpiring: false,
+        daysUntilExpiration: null,
+      };
+    }
+
+    const now = new Date();
+    const expiresAt = domain.sslCertificate.expiresAt;
+    const msUntilExpiration = expiresAt.getTime() - now.getTime();
+    const daysUntilExpiration = Math.ceil(msUntilExpiration / (1000 * 60 * 60 * 24));
+
+    const isExpiring = domain.isExpiringSoon();
+    const isExpired = daysUntilExpiration < 0;
+
+    return {
+      isExpiring,
+      isExpired,
+      daysUntilExpiration,
+    };
   }
 
   /**
    * Get all domains expiring within specified number of days
+   * @param userId - Only this user's domains; omit for every user's (admins and jobs)
    */
-  async getExpiringDomains(days: number): Promise<IDomainDocument[]> {
-    try {
-      const now = new Date();
-      const futureDate = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
+  async getExpiringDomains(days: number, userId?: string): Promise<IDomainDocument[]> {
+    const now = new Date();
+    const futureDate = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
 
-      // Find all domains with SSL certificates expiring within the specified days
-      const domains = await Domain.find({
-        sslEnabled: true,
-        'sslCertificate.expiresAt': {
-          $exists: true,
-          $ne: null,
-          $gte: now,
-          $lte: futureDate,
-        },
-      });
+    // Find all domains with SSL certificates expiring within the specified days
+    const domains = await Domain.find({
+      ...(userId !== undefined && { userId: new Types.ObjectId(userId) }),
+      sslEnabled: true,
+      'sslCertificate.expiresAt': {
+        $exists: true,
+        $ne: null,
+        $gte: now,
+        $lte: futureDate,
+      },
+    });
 
-      logger.info(`Found ${domains.length} domains expiring within ${days} days`);
-      return domains;
-    } catch (error) {
-      logger.error('Get expiring domains error:', error);
-      throw error;
-    }
+    logger.info(`Found ${domains.length} domains expiring within ${days} days`);
+    return domains;
   }
 }
 

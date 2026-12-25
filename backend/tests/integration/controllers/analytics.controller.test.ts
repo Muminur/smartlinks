@@ -6,9 +6,8 @@ import Link, { ILinkDocument } from '../../../src/models/link.model';
 import Analytics, { IAnalyticsDocument } from '../../../src/models/analytics.model';
 import { authService } from '../../../src/services/auth.service';
 
-// Skipping due to integration issues with auth and database state
-describe.skip('Analytics Controller Integration Tests', () => {
-  const uniqueId = () => `${Date.now()}_${Math.random().toString(36).substring(7)}`;
+describe('Analytics Controller Integration Tests', () => {
+  const uniqueId = () => new mongoose.Types.ObjectId().toString();
 
   let authToken: string;
   let testUser: IUserDocument;
@@ -216,7 +215,7 @@ describe.skip('Analytics Controller Integration Tests', () => {
         .expect(403);
 
       expect(response.body.success).toBe(false);
-      expect(response.body.error.code).toBe('FORBIDDEN');
+      expect(response.body.error.code).toBe('ForbiddenError');
     });
 
     it('should return 400 for invalid date format', async () => {

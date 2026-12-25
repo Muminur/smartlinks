@@ -1,10 +1,11 @@
 import { Request, Response, NextFunction } from 'express';
+import { isValidObjectId } from 'mongoose';
 import { webhookService } from '../services/webhook.service';
-import { Webhook, WebhookDelivery, WebhookEventType } from '../models/webhook.model';
+import { IWebhookDocument, Webhook, WebhookDelivery, WebhookEventType } from '../models/webhook.model';
 import { ApiResponse } from '../types';
-import { logger } from '../utils/logger';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { NotFoundError, ValidationError } from '../utils/errorHandler';
+import { getRequiredParam } from '../utils/requestParams';
 
 const validEventTypes: WebhookEventType[] = [
   'link.created',
@@ -15,6 +16,25 @@ const validEventTypes: WebhookEventType[] = [
   'analytics.daily_summary',
   'analytics.weekly_summary',
 ];
+
+const assertWebhookId = (id: string): void => {
+  if (!isValidObjectId(id)) {
+    throw new ValidationError('Invalid webhook ID');
+  }
+};
+
+/**
+ * How every handler sends a webhook. The signing secret is left out: it is shown once,
+ * in the response to its creation.
+ */
+const serializeWebhook = (webhook: IWebhookDocument): Record<string, unknown> => {
+  const fields: Record<string, unknown> = { ...webhook.toJSON() };
+  delete fields.secret;
+  return fields;
+};
+
+const DEFAULT_DELIVERIES = 50;
+const MAX_DELIVERIES = 100;
 
 /**
  * Create a new webhook
@@ -28,7 +48,7 @@ export const createWebhookController = async (
   try {
     const authReq = req as AuthRequest;
     const userId = authReq.user?.id;
-    const { name, url, events, headers } = req.body;
+    const { name, url, events, headers } = req.body ?? {};
 
     if (!userId) {
       const response: ApiResponse = {
@@ -64,13 +84,12 @@ export const createWebhookController = async (
 
     const response: ApiResponse = {
       success: true,
-      data: { webhook },
+      data: { webhook: { ...serializeWebhook(webhook), secret: webhook.secret } },
       message: 'Webhook created successfully',
     };
 
     res.status(201).json(response);
   } catch (error) {
-    logger.error('Create webhook controller error:', error);
     next(error);
   }
 };
@@ -101,12 +120,11 @@ export const getWebhooksController = async (
 
     const response: ApiResponse = {
       success: true,
-      data: { webhooks },
+      data: { webhooks: webhooks.map(serializeWebhook) },
     };
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get webhooks controller error:', error);
     next(error);
   }
 };
@@ -123,7 +141,7 @@ export const getWebhookController = async (
   try {
     const authReq = req as AuthRequest;
     const userId = authReq.user?.id;
-    const { id } = req.params;
+    const id = getRequiredParam(req, 'id');
 
     if (!userId) {
       const response: ApiResponse = {
@@ -134,6 +152,8 @@ export const getWebhookController = async (
       return;
     }
 
+    assertWebhookId(id);
+
     const webhook = await webhookService.getWebhook(id, userId);
     if (!webhook) {
       throw new NotFoundError('Webhook not found');
@@ -141,12 +161,11 @@ export const getWebhookController = async (
 
     const response: ApiResponse = {
       success: true,
-      data: { webhook },
+      data: { webhook: serializeWebhook(webhook) },
     };
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get webhook controller error:', error);
     next(error);
   }
 };
@@ -163,8 +182,8 @@ export const updateWebhookController = async (
   try {
     const authReq = req as AuthRequest;
     const userId = authReq.user?.id;
-    const { id } = req.params;
-    const { name, url, events, isActive, headers } = req.body;
+    const id = getRequiredParam(req, 'id');
+    const { name, url, events, isActive, headers } = req.body ?? {};
 
     if (!userId) {
       const response: ApiResponse = {
@@ -175,8 +194,13 @@ export const updateWebhookController = async (
       return;
     }
 
+    assertWebhookId(id);
+
     // Validate events if provided
     if (events) {
+      if (!Array.isArray(events)) {
+        throw new ValidationError('events must be an array of event types');
+      }
       const invalidEvents = events.filter((e: string) => !validEventTypes.includes(e as WebhookEventType));
       if (invalidEvents.length > 0) {
         throw new ValidationError(`Invalid event types: ${invalidEvents.join(', ')}`);
@@ -197,13 +221,12 @@ export const updateWebhookController = async (
 
     const response: ApiResponse = {
       success: true,
-      data: { webhook },
+      data: { webhook: serializeWebhook(webhook) },
       message: 'Webhook updated successfully',
     };
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Update webhook controller error:', error);
     next(error);
   }
 };
@@ -220,7 +243,7 @@ export const deleteWebhookController = async (
   try {
     const authReq = req as AuthRequest;
     const userId = authReq.user?.id;
-    const { id } = req.params;
+    const id = getRequiredParam(req, 'id');
 
     if (!userId) {
       const response: ApiResponse = {
@@ -230,6 +253,8 @@ export const deleteWebhookController = async (
       res.status(401).json(response);
       return;
     }
+
+    assertWebhookId(id);
 
     const deleted = await webhookService.deleteWebhook(id, userId);
     if (!deleted) {
@@ -243,7 +268,6 @@ export const deleteWebhookController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Delete webhook controller error:', error);
     next(error);
   }
 };
@@ -260,7 +284,7 @@ export const testWebhookController = async (
   try {
     const authReq = req as AuthRequest;
     const userId = authReq.user?.id;
-    const { id } = req.params;
+    const id = getRequiredParam(req, 'id');
 
     if (!userId) {
       const response: ApiResponse = {
@@ -270,6 +294,8 @@ export const testWebhookController = async (
       res.status(401).json(response);
       return;
     }
+
+    assertWebhookId(id);
 
     const webhook = await webhookService.getWebhook(id, userId);
     if (!webhook) {
@@ -286,7 +312,6 @@ export const testWebhookController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Test webhook controller error:', error);
     next(error);
   }
 };
@@ -303,8 +328,9 @@ export const getWebhookDeliveriesController = async (
   try {
     const authReq = req as AuthRequest;
     const userId = authReq.user?.id;
-    const { id } = req.params;
-    const { limit = '50' } = req.query;
+    const id = getRequiredParam(req, 'id');
+    const requestedLimit = parseInt(String(req.query.limit), 10);
+    const limit = requestedLimit >= 1 ? Math.min(requestedLimit, MAX_DELIVERIES) : DEFAULT_DELIVERIES;
 
     if (!userId) {
       const response: ApiResponse = {
@@ -315,6 +341,8 @@ export const getWebhookDeliveriesController = async (
       return;
     }
 
+    assertWebhookId(id);
+
     // Verify webhook ownership
     const webhook = await webhookService.getWebhook(id, userId);
     if (!webhook) {
@@ -323,7 +351,7 @@ export const getWebhookDeliveriesController = async (
 
     const deliveries = await WebhookDelivery.find({ webhookId: id })
       .sort({ createdAt: -1 })
-      .limit(parseInt(limit as string, 10));
+      .limit(limit);
 
     const response: ApiResponse = {
       success: true,
@@ -332,7 +360,6 @@ export const getWebhookDeliveriesController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get webhook deliveries controller error:', error);
     next(error);
   }
 };
@@ -359,7 +386,6 @@ export const getWebhookEventsController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get webhook events controller error:', error);
     next(error);
   }
 };

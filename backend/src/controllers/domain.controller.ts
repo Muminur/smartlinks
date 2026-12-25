@@ -1,9 +1,9 @@
 import { Request, Response, NextFunction } from 'express';
 import { domainService } from '../services/domain.service';
-import { ApiResponse } from '../types';
-import { logger } from '../utils/logger';
+import { ApiResponse, UserRole } from '../types';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { ValidationError } from '../utils/errorHandler';
+import { getRequiredParam, getStringParam } from '../utils/requestParams';
 
 /**
  * Add a new custom domain
@@ -30,10 +30,13 @@ export const addDomainController = async (
       return;
     }
 
-    const { domain, verificationMethod } = req.body;
+    const { domain, verificationMethod } = req.body ?? {};
 
     if (!domain) {
       throw new ValidationError('Domain is required');
+    }
+    if (typeof domain !== 'string') {
+      throw new ValidationError('Domain must be a string');
     }
 
     // Create domain
@@ -51,7 +54,6 @@ export const addDomainController = async (
 
     res.status(201).json(response);
   } catch (error) {
-    logger.error('Add domain controller error:', error);
     next(error);
   }
 };
@@ -96,6 +98,13 @@ export const getDomainsController = async (
       throw new ValidationError('Invalid limit number');
     }
 
+    if (typeof order !== 'string') {
+      throw new ValidationError('Invalid order parameter');
+    }
+    if (typeof sortBy !== 'string' || !/^[A-Za-z_]\w*(\.\w+)*$/.test(sortBy)) {
+      throw new ValidationError('Invalid sortBy parameter');
+    }
+
     // Parse boolean filters
     let isVerifiedFilter: boolean | undefined;
     if (isVerified !== undefined) {
@@ -111,8 +120,8 @@ export const getDomainsController = async (
     const result = await domainService.getUserDomains(userId, {
       page: pageNum,
       limit: limitNum,
-      sortBy: sortBy as string,
-      order: (order as string).toLowerCase() === 'asc' ? 'asc' : 'desc',
+      sortBy,
+      order: order.toLowerCase() === 'asc' ? 'asc' : 'desc',
       isVerified: isVerifiedFilter,
       isActive: isActiveFilter,
     });
@@ -125,7 +134,6 @@ export const getDomainsController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get domains controller error:', error);
     next(error);
   }
 };
@@ -155,7 +163,7 @@ export const getDomainByIdController = async (
       return;
     }
 
-    const { id } = req.params;
+    const id = getRequiredParam(req, 'id');
 
     // Get domain from service
     const domain = await domainService.getDomainById(id, userId);
@@ -167,7 +175,6 @@ export const getDomainByIdController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get domain by ID controller error:', error);
     next(error);
   }
 };
@@ -197,8 +204,8 @@ export const updateDomainController = async (
       return;
     }
 
-    const { id } = req.params;
-    const updateData = req.body;
+    const id = getRequiredParam(req, 'id');
+    const updateData = req.body ?? {};
 
     // Update domain
     const updatedDomain = await domainService.updateDomain(id, userId, updateData);
@@ -211,7 +218,6 @@ export const updateDomainController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Update domain controller error:', error);
     next(error);
   }
 };
@@ -241,7 +247,7 @@ export const deleteDomainController = async (
       return;
     }
 
-    const { id } = req.params;
+    const id = getRequiredParam(req, 'id');
 
     // Delete domain
     await domainService.deleteDomain(id, userId);
@@ -253,7 +259,6 @@ export const deleteDomainController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Delete domain controller error:', error);
     next(error);
   }
 };
@@ -283,7 +288,7 @@ export const verifyDomainController = async (
       return;
     }
 
-    const { id } = req.params;
+    const id = getRequiredParam(req, 'id');
 
     // Verify domain
     const verifiedDomain = await domainService.verifyDomain(id, userId);
@@ -296,7 +301,6 @@ export const verifyDomainController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Verify domain controller error:', error);
     next(error);
   }
 };
@@ -326,7 +330,7 @@ export const getDomainVerificationStatusController = async (
       return;
     }
 
-    const { id } = req.params;
+    const id = getRequiredParam(req, 'id');
 
     // Get verification status
     const status = await domainService.getDomainVerificationStatus(id, userId);
@@ -339,7 +343,6 @@ export const getDomainVerificationStatusController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get domain verification status controller error:', error);
     next(error);
   }
 };
@@ -369,7 +372,7 @@ export const validateSSLController = async (
       return;
     }
 
-    const { id } = req.params;
+    const id = getRequiredParam(req, 'id');
 
     // Get domain to verify ownership
     const domain = await domainService.getDomainById(id, userId);
@@ -401,7 +404,6 @@ export const validateSSLController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Validate SSL controller error:', error);
     next(error);
   }
 };
@@ -431,7 +433,7 @@ export const getSSLInfoController = async (
       return;
     }
 
-    const { id } = req.params;
+    const id = getRequiredParam(req, 'id');
 
     // Get domain to verify ownership
     const domain = await domainService.getDomainById(id, userId);
@@ -450,7 +452,6 @@ export const getSSLInfoController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get SSL info controller error:', error);
     next(error);
   }
 };
@@ -480,7 +481,7 @@ export const checkSSLExpirationController = async (
       return;
     }
 
-    const { id } = req.params;
+    const id = getRequiredParam(req, 'id');
 
     // Verify ownership
     await domainService.getDomainById(id, userId);
@@ -496,7 +497,6 @@ export const checkSSLExpirationController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Check SSL expiration controller error:', error);
     next(error);
   }
 };
@@ -511,7 +511,7 @@ export const checkDomainAvailabilityController = async (
   next: NextFunction
 ): Promise<void> => {
   try {
-    const { domain } = req.params;
+    const domain = getStringParam(req, 'domain');
 
     if (!domain) {
       throw new ValidationError('Domain parameter is required');
@@ -528,13 +528,12 @@ export const checkDomainAvailabilityController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Check domain availability controller error:', error);
     next(error);
   }
 };
 
 /**
- * Transfer domain ownership to another user
+ * Transfer domain ownership to another user (administrators only)
  * POST /api/domains/:id/transfer
  */
 export const transferDomainController = async (
@@ -558,15 +557,18 @@ export const transferDomainController = async (
       return;
     }
 
-    const { id } = req.params;
-    const { toUserId } = req.body;
+    const id = getRequiredParam(req, 'id');
+    const { toUserId } = req.body ?? {};
 
     if (!toUserId) {
       throw new ValidationError('Target user ID is required');
     }
 
-    // Transfer domain
-    const transferredDomain = await domainService.transferDomain(id, userId, toUserId);
+    // Transfer domain (administrators only, checked by the service)
+    const transferredDomain = await domainService.transferDomainAsAdmin(userId, id, toUserId, {
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+    });
 
     const response: ApiResponse = {
       success: true,
@@ -576,7 +578,6 @@ export const transferDomainController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Transfer domain controller error:', error);
     next(error);
   }
 };
@@ -606,7 +607,7 @@ export const getDomainAnalyticsController = async (
       return;
     }
 
-    const { id } = req.params;
+    const id = getRequiredParam(req, 'id');
     const { startDate, endDate } = req.query;
 
     // Parse dates if provided
@@ -624,7 +625,6 @@ export const getDomainAnalyticsController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get domain analytics controller error:', error);
     next(error);
   }
 };
@@ -654,7 +654,7 @@ export const checkDomainExpirationController = async (
       return;
     }
 
-    const { id } = req.params;
+    const id = getRequiredParam(req, 'id');
 
     // Verify ownership
     await domainService.getDomainById(id, userId);
@@ -672,13 +672,12 @@ export const checkDomainExpirationController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Check domain expiration controller error:', error);
     next(error);
   }
 };
 
 /**
- * Get all expiring domains (admin/cron)
+ * Get the caller's expiring domains (admins see every user's)
  * GET /api/domains/expiring?days=30
  */
 export const getExpiringDomainsController = async (
@@ -702,18 +701,19 @@ export const getExpiringDomainsController = async (
       return;
     }
 
-    // Optional: Check if user is admin
-    // For now, allowing all authenticated users to check expiring domains
-
     const { days = '30' } = req.query;
     const daysNum = parseInt(days as string, 10);
 
-    if (isNaN(daysNum) || daysNum < 1) {
+    if (isNaN(daysNum) || daysNum < 1 || daysNum > 3650) {
       throw new ValidationError('Invalid days parameter');
     }
 
     // Get expiring domains
-    const expiringDomains = await domainService.getExpiringDomains(daysNum);
+    const allExpiringDomains = await domainService.getExpiringDomains(daysNum);
+    const expiringDomains =
+      authReq.user?.role === UserRole.ADMIN
+        ? allExpiringDomains
+        : allExpiringDomains.filter((domain) => domain.userId.toString() === userId);
 
     const response: ApiResponse = {
       success: true,
@@ -723,7 +723,6 @@ export const getExpiringDomainsController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get expiring domains controller error:', error);
     next(error);
   }
 };

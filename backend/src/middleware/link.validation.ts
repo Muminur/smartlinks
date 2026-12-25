@@ -49,17 +49,33 @@ export const shortenUrlSchema = Joi.object({
   domain: Joi.string()
     .trim()
     .lowercase()
-    .hostname()
+    .max(253)
+    .domain({ minDomainSegments: 2, allowUnicode: false, tlds: { allow: false } })
     .optional()
-    .default('short.link')
     .messages({
-      'string.hostname': 'Please provide a valid domain name',
+      'string.domain': 'Please provide a valid domain name',
+      'string.max': 'Domain name cannot exceed 253 characters',
     }),
   utm: Joi.object({
     source: Joi.string().trim().max(100).optional(),
     medium: Joi.string().trim().max(100).optional(),
     campaign: Joi.string().trim().max(100).optional(),
   }).optional(),
+});
+
+/**
+ * Validation schema for fetching a URL preview
+ */
+export const previewUrlSchema = Joi.object({
+  url: Joi.string()
+    .trim()
+    .max(2048)
+    .uri({ scheme: ['http', 'https'] })
+    .required()
+    .messages({
+      'string.uri': 'Please provide a valid HTTP or HTTPS URL',
+      'any.required': 'URL is required',
+    }),
 });
 
 /**
@@ -96,20 +112,20 @@ export const updateLinkSchema = Joi.object({
     .items(Joi.string().trim().max(50))
     .max(10)
     .optional(),
-  expiresAt: Joi.alternatives()
-    .try(
-      Joi.date().iso().min('now'),
-      Joi.string().valid('null', ''),
-      Joi.valid(null)
-    )
-    .optional(),
-  maxClicks: Joi.alternatives()
-    .try(
-      Joi.number().integer().min(1),
-      Joi.string().valid('null', ''),
-      Joi.valid(null)
-    )
-    .optional(),
+  // null, '' and 'null' remove the restriction
+  expiresAt: Joi.date().iso().min('now').allow(null, '', 'null').optional().messages({
+    'date.min': 'Expiration date must be in the future',
+  }),
+  maxClicks: Joi.number()
+    .integer()
+    .min(1)
+    .max(1000000)
+    .allow(null, '', 'null')
+    .optional()
+    .messages({
+      'number.min': 'Maximum clicks must be at least 1',
+      'number.max': 'Maximum clicks cannot exceed 1,000,000',
+    }),
   isActive: Joi.boolean().optional(),
   metadata: Joi.object({
     ogTitle: Joi.string().trim().max(200).optional().allow('', null),

@@ -1,6 +1,11 @@
 import { Request, Response, NextFunction } from 'express';
-import { authService } from '../services/auth.service';
-import { UnauthorizedError, ForbiddenError } from '../utils/errorHandler';
+import { authService, AUTH_CACHE_PREFIX } from '../services/auth.service';
+import {
+  UnauthorizedError,
+  ForbiddenError,
+  AccountBannedError,
+  NotFoundError,
+} from '../utils/errorHandler';
 import { UserRole } from '../types';
 import { logger } from '../utils/logger';
 import { CacheService } from '../services/cache.service';
@@ -17,9 +22,62 @@ export interface AuthRequest extends Request {
 }
 
 /**
- * Middleware to authenticate user via JWT token with caching
+ * How long a user lookup may be reused. This is the longest a ban, deletion, role
+ * change or ended session can go unnoticed when nobody evicts the entry.
+ */
+const AUTH_CACHE_TTL_SECONDS = 60;
+
+interface CachedUser {
+  id: string;
+  email: string;
+  role: string;
+  /** IDs of the user's sessions at the time of the lookup */
+  sessions?: string[];
+}
+
+/**
+ * Look up the user of a verified token, from the cache if possible. Refuses
+ * banned and deleted users, and tokens whose session has ended.
+ *
+ * Every token this server hands out names its session (`sid`).
+ */
+const loadUser = async (decoded: {
+  id: string;
+  sid?: string;
+}): Promise<NonNullable<AuthRequest['user']>> => {
+  const { id, sid } = decoded;
+  const cacheKey = `${AUTH_CACHE_PREFIX}${id}`;
+  const cached = await CacheService.get<CachedUser>(cacheKey);
+
+  // A session missing from the cached list may be newer than the list
+  if (cached && cached.id === id && (!sid || cached.sessions?.includes(sid))) {
+    return { id: cached.id, email: cached.email, role: cached.role };
+  }
+
+  const fullUser = await authService.getUserById(id).catch((error: unknown) => {
+    // A deleted account: clients only sign out on 401, and 404 would tell it existed
+    throw error instanceof NotFoundError ? new UnauthorizedError('Invalid token') : error;
+  });
+  if (fullUser.isBanned) {
+    throw new AccountBannedError();
+  }
+
+  const sessions = (fullUser.sessions ?? []).map((session) => session.sid);
+  if (sid && !sessions.includes(sid)) {
+    throw new UnauthorizedError('Session has ended');
+  }
+
+  const user = { id: fullUser.id, email: fullUser.email, role: fullUser.role };
+  await CacheService.set(cacheKey, { ...user, sessions }, AUTH_CACHE_TTL_SECONDS);
+  return user;
+};
+
+/**
+ * Middleware to authenticate user via JWT token
  * Expects token in Authorization header as "Bearer <token>"
- * Caches verified tokens for 5 minutes to reduce DB load
+ *
+ * The token is verified on every request. Only the user lookup is cached, under
+ * the ID from the verified token, for AUTH_CACHE_TTL_SECONDS.
  */
 export const authenticateToken = async (
   req: Request,
@@ -41,40 +99,12 @@ export const authenticateToken = async (
       throw new UnauthorizedError('Invalid token format');
     }
 
-    // Create cache key using partial token (first 32 chars for security)
-    const tokenHash = token.substring(0, 32);
-    const cacheKey = `auth:${tokenHash}`;
-
-    // Check cache first
-    const cachedUser = await CacheService.get<{ id: string; email: string; role: string }>(cacheKey);
-
-    if (cachedUser) {
-      // Cache hit - attach user and continue
-      (req as AuthRequest).user = cachedUser;
-      return next();
-    }
-
-    // Cache miss - verify token
+    // Signature and expiry come first: nothing is trusted before this line
     const decoded = authService.verifyAccessToken(token);
-
-    // Get full user details
-    const fullUser = await authService.getUserById(decoded.id);
-
-    const userData = {
-      id: fullUser.id,
-      email: fullUser.email,
-      role: fullUser.role,
-    };
-
-    // Cache the verified user (TTL: 5 minutes)
-    await CacheService.set(cacheKey, userData, 300);
-
-    // Attach user to request
-    (req as AuthRequest).user = userData;
+    (req as AuthRequest).user = await loadUser(decoded);
 
     next();
   } catch (error) {
-    logger.error('Authentication error:', error);
     next(error);
   }
 };
@@ -106,7 +136,6 @@ export const authorizeRoles = (...roles: UserRole[]) => {
 
       next();
     } catch (error) {
-      logger.error('Authorization error:', error);
       next(error);
     }
   };
@@ -141,7 +170,6 @@ export const requireEmailVerification = async (
 
     next();
   } catch (error) {
-    logger.error('Email verification check error:', error);
     next(error);
   }
 };
@@ -165,11 +193,9 @@ export const optionalAuth = async (
       if (token) {
         try {
           const decoded = authService.verifyAccessToken(token);
-          (req as AuthRequest).user = {
-            id: decoded.id,
-            email: decoded.email,
-            role: decoded.role,
-          };
+          (req as AuthRequest).user = decoded.sid
+            ? await loadUser(decoded)
+            : { id: decoded.id, email: decoded.email, role: decoded.role };
         } catch {
           // Invalid token, but continue without authentication
           logger.debug('Optional auth failed, continuing without user');
@@ -212,7 +238,6 @@ export const requireOwnershipOrAdmin = (
 
       next();
     } catch (error) {
-      logger.error('Ownership check error:', error);
       next(error);
     }
   };
@@ -220,8 +245,8 @@ export const requireOwnershipOrAdmin = (
 
 /**
  * Middleware to attach user ID from token to request
- * Similar to authenticateToken but doesn't verify user exists in DB
- * Useful for logout and similar operations
+ * Similar to authenticateToken, but a token without a session ID is accepted
+ * without looking up the user: the next handler has to do that
  */
 export const extractUserId = async (
   req: Request,
@@ -243,15 +268,13 @@ export const extractUserId = async (
 
     const decoded = authService.verifyAccessToken(token);
 
-    (req as AuthRequest).user = {
-      id: decoded.id,
-      email: decoded.email,
-      role: decoded.role,
-    };
+    // A token that names its session is only good while that session lasts
+    (req as AuthRequest).user = decoded.sid
+      ? await loadUser(decoded)
+      : { id: decoded.id, email: decoded.email, role: decoded.role };
 
     next();
   } catch (error) {
-    logger.error('Token extraction error:', error);
     next(error);
   }
 };

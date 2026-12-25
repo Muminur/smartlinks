@@ -43,12 +43,15 @@ export const connectRedis = async (): Promise<RedisClientType | null> => {
       return null;
     }
 
-    logger.info(`Attempting to connect to Redis at ${redisURL}...`);
-
     // Parse Redis URL to extract connection details
     const url = new URL(redisURL);
     const password = url.password || undefined;
     const database = url.pathname ? parseInt(url.pathname.slice(1)) : 0;
+
+    // Never log the URL itself: it can contain credentials
+    logger.info(
+      `Attempting to connect to Redis at ${url.hostname}:${url.port || 6379}/${database || 0}...`
+    );
 
     // Configure Redis client options with shorter timeouts for faster failure
     const redisOptions = {

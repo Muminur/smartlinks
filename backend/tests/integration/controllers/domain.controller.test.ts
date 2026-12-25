@@ -1,3 +1,4 @@
+import dns from 'dns/promises';
 import request from 'supertest';
 import app from '../../../src/app';
 import User from '../../../src/models/user.model';
@@ -8,9 +9,9 @@ import { Types } from 'mongoose';
  * Integration tests for Domain Controller
  * Tests all domain management endpoints with authorization
  */
-// Skipping due to integration issues with domain service mocking
-describe.skip('Domain Controller Integration Tests', () => {
-  const uniqueId = () => `${Date.now()}_${Math.random().toString(36).substring(7)}`;
+describe('Domain Controller Integration Tests', () => {
+  // Letters and digits only: host names do not allow underscores
+  const uniqueId = () => new Types.ObjectId().toString();
 
   // Helper function to create a test user and get auth token
   const createTestUser = async (planType: 'free' | 'pro' | 'business' | 'enterprise' = 'business') => {
@@ -42,6 +43,14 @@ describe.skip('Domain Controller Integration Tests', () => {
 
     return { user, token };
   };
+
+  // No test domain exists; answer like a DNS server would, without the network
+  beforeEach(() => {
+    const notFound = Object.assign(new Error('queryTxt ENOTFOUND'), { code: 'ENOTFOUND' });
+    jest.spyOn(dns, 'resolveTxt').mockRejectedValue(notFound);
+    jest.spyOn(dns, 'resolve4').mockRejectedValue(notFound);
+    jest.spyOn(dns, 'resolveCname').mockRejectedValue(notFound);
+  });
 
   // Clean up after each test
   afterEach(async () => {
@@ -410,10 +419,16 @@ describe.skip('Domain Controller Integration Tests', () => {
         .put(`/api/domains/${domainId}`)
         .set('Authorization', `Bearer ${token}`)
         .send({ domain: 'new-domain.com' })
-        .expect(200);
+        .expect(400);
+
+      expect(response.body.success).toBe(false);
 
       // Domain name should remain unchanged
-      expect(response.body.data.domain.domain).toBe(domain);
+      const unchanged = await request(app)
+        .get(`/api/domains/${domainId}`)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200);
+      expect(unchanged.body.data.domain.domain).toBe(domain);
     });
 
     it('should fail when user tries to update another user\'s domain', async () => {

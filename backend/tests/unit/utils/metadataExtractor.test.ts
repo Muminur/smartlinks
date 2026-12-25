@@ -248,7 +248,7 @@ describe('Metadata Extractor', () => {
       const metadata = await extractUrlMetadata('not-a-url');
 
       expect(metadata).toEqual({});
-      expect(logger.warn).toHaveBeenCalled();
+      expect(logger.info).toHaveBeenCalled();
     });
 
     it('should handle network errors', async () => {
@@ -262,7 +262,7 @@ describe('Metadata Extractor', () => {
       const metadata = await extractUrlMetadata('https://example.com');
 
       expect(metadata).toEqual({});
-      expect(logger.warn).toHaveBeenCalled();
+      expect(logger.info).toHaveBeenCalled();
     });
 
     it('should handle timeout errors', async () => {
@@ -278,8 +278,8 @@ describe('Metadata Extractor', () => {
       const metadata = await extractUrlMetadata('https://example.com');
 
       expect(metadata).toEqual({});
-      expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('Timeout')
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.stringContaining('reason=TIMEOUT')
       );
     });
 
@@ -297,8 +297,8 @@ describe('Metadata Extractor', () => {
       const metadata = await extractUrlMetadata('https://example.com');
 
       expect(metadata).toEqual({});
-      expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('HTTP 404')
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.stringContaining('reason=HTTP_404')
       );
     });
 
@@ -312,7 +312,7 @@ describe('Metadata Extractor', () => {
         'https://example.com',
         expect.objectContaining({
           headers: expect.objectContaining({
-            'User-Agent': expect.stringContaining('TinyURLBot'),
+            'User-Agent': expect.stringContaining('SmartLinksBot'),
             Accept: 'text/html,application/xhtml+xml',
           }),
         })

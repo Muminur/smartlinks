@@ -206,9 +206,7 @@ const PlanSchema = new Schema<IPlanDocument, IPlanModel>(
   }
 );
 
-// Indexes
-PlanSchema.index({ tier: 1 }, { unique: true });
-PlanSchema.index({ isActive: 1 });
+// Indexes (those on name, tier and isActive are defined with the fields)
 PlanSchema.index({ displayOrder: 1 });
 
 // Method to check if plan is free

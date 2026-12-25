@@ -217,30 +217,18 @@ export const getGeolocation = (ip: string) => {
 };
 
 /**
- * Extract real IP address from request
- * Handles proxies and load balancers (X-Forwarded-For, X-Real-IP)
+ * Client IP address. Express derives it from the proxies the app trusts ('trust proxy');
+ * forwarding headers must not be read directly, because visitors can send their own.
  * @param req - Express request object
- * @returns Real client IP address
+ * @returns Client IP address
  */
-export const getClientIp = (req: Request): string => {
-  // Check X-Forwarded-For header (set by proxies/load balancers)
-  const forwardedFor = req.headers['x-forwarded-for'];
-  if (forwardedFor) {
-    // X-Forwarded-For can contain multiple IPs, take the first one (client IP)
-    const ips = Array.isArray(forwardedFor) ? forwardedFor[0] : forwardedFor;
-    const clientIp = ips.split(',')[0].trim();
-    return clientIp;
-  }
+export const getClientIp = (req: Request): string => req.ip || 'unknown';
 
-  // Check X-Real-IP header (alternative proxy header)
-  const realIp = req.headers['x-real-ip'];
-  if (realIp) {
-    return Array.isArray(realIp) ? realIp[0] : realIp;
-  }
-
-  // Fallback to socket remote address
-  return req.socket.remoteAddress || req.ip || 'unknown';
-};
+/**
+ * Redis key of the set with a link's visitors (hashed IPs) on one UTC day
+ */
+export const dailyVisitorsKey = (linkId: string, date: Date): string =>
+  `visitors:${linkId}:${date.toISOString().slice(0, 10)}`;
 
 /**
  * Sanitize and validate URL before storage

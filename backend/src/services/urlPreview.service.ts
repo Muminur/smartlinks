@@ -1,6 +1,7 @@
 import axios from 'axios';
 import * as cheerio from 'cheerio';
 import { logger } from '../utils/logger';
+import { assertHtmlResponse, assertSafeUrl, failureReason, safeRequestConfig, urlForLog } from '../utils/safeHttp';
 
 export interface UrlPreviewData {
   title?: string;
@@ -14,6 +15,7 @@ export interface UrlPreviewData {
 class UrlPreviewService {
   private readonly timeout = 10000; // 10 seconds
   private readonly maxContentLength = 5 * 1024 * 1024; // 5MB max
+  private readonly maxRedirects = 3;
 
   /**
    * Fetch URL metadata (title, description, image, favicon)
@@ -21,19 +23,24 @@ class UrlPreviewService {
   async getUrlPreview(url: string): Promise<UrlPreviewData> {
     try {
       // Validate URL
-      const parsedUrl = new URL(url);
+      const parsedUrl = assertSafeUrl(url);
 
       // Fetch the page
       const response = await axios.get(url, {
         timeout: this.timeout,
-        maxContentLength: this.maxContentLength,
         headers: {
           'User-Agent': 'Mozilla/5.0 (compatible; ShortlinksBot/1.0; +https://shortlinks.app)',
           'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
           'Accept-Language': 'en-US,en;q=0.5',
         },
         validateStatus: (status) => status < 400,
+        ...safeRequestConfig({
+          totalTimeoutMs: this.timeout,
+          maxResponseBytes: this.maxContentLength,
+          maxRedirects: this.maxRedirects,
+        }),
       });
+      assertHtmlResponse(response.headers);
 
       const html = response.data;
       const $ = cheerio.load(html);
@@ -54,7 +61,7 @@ class UrlPreviewService {
         url,
       };
     } catch (error) {
-      logger.error('URL preview fetch error:', error);
+      logger.info(`Preview fetch failed: ${urlForLog(url)} reason=${failureReason(error)}`);
 
       // Return minimal data on error
       return {

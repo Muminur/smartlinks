@@ -16,9 +16,12 @@ import {
   checkDomainExpirationController,
   getExpiringDomainsController,
 } from '../controllers/domain.controller';
-import { authenticateToken } from '../middleware/auth.middleware';
-import rateLimit from 'express-rate-limit';
-import { Response, Request } from 'express';
+import { authenticateToken, AuthRequest } from '../middleware/auth.middleware';
+import { rateLimit } from 'express-rate-limit';
+import { NextFunction, Response, Request } from 'express';
+import { TRANSFER_ADMIN_ONLY } from '../services/domain.service';
+import { UserRole } from '../types';
+import { ForbiddenError } from '../utils/errorHandler';
 
 const router = Router();
 
@@ -50,6 +53,31 @@ const verifyDomainLimiter = rateLimit({
 });
 
 /**
+ * Rate limiter for the checks that contact the user's domain (DNS, TLS). One bucket per
+ * user for all of them. Must be used after authenticateToken.
+ */
+const domainCheckLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 20, // Limit each user to 20 checks per 15 minutes
+  keyGenerator: (req: Request) => `user:${(req as AuthRequest).user?.id}`,
+  handler: (_req: Request, res: Response): void => {
+    res.status(429).json({
+      success: false,
+      error: {
+        code: 'DOMAIN_CHECK_LIMIT_EXCEEDED',
+        message: 'Too many domain checks. Please wait before trying again.',
+      },
+    });
+  },
+});
+
+/** Early refusal with a helpful message; the service checks the role again in the database */
+const requireAdminForTransfer = (req: Request, _res: Response, next: NextFunction): void => {
+  const isAdmin = (req as AuthRequest).user?.role === UserRole.ADMIN;
+  next(isAdmin ? undefined : new ForbiddenError(TRANSFER_ADMIN_ONLY));
+};
+
+/**
  * All domain routes require authentication
  */
 
@@ -68,6 +96,24 @@ router.post('/', authenticateToken, addDomainController);
  * @query   page, limit, sortBy, order, isVerified, isActive
  */
 router.get('/', authenticateToken, getDomainsController);
+
+// Static paths must be declared before '/:id', which would otherwise swallow them
+
+/**
+ * @route   GET /api/domains/expiring
+ * @desc    Get all domains expiring within specified days
+ * @access  Private
+ * @query   days - Number of days (default: 30)
+ */
+router.get('/expiring', authenticateToken, getExpiringDomainsController);
+
+/**
+ * @route   GET /api/domains/check/:domain
+ * @desc    Check if domain is available
+ * @access  Public (can be used before registration)
+ * @params  domain - Domain name to check
+ */
+router.get('/check/:domain', checkDomainAvailabilityController);
 
 /**
  * @route   GET /api/domains/:id
@@ -109,7 +155,7 @@ router.post('/:id/verify', authenticateToken, verifyDomainLimiter, verifyDomainC
  * @access  Private
  * @params  id - Domain ID
  */
-router.get('/:id/status', authenticateToken, getDomainVerificationStatusController);
+router.get('/:id/status', authenticateToken, domainCheckLimiter, getDomainVerificationStatusController);
 
 /**
  * @route   POST /api/domains/:id/ssl/validate
@@ -117,7 +163,7 @@ router.get('/:id/status', authenticateToken, getDomainVerificationStatusControll
  * @access  Private
  * @params  id - Domain ID
  */
-router.post('/:id/ssl/validate', authenticateToken, validateSSLController);
+router.post('/:id/ssl/validate', authenticateToken, domainCheckLimiter, validateSSLController);
 
 /**
  * @route   GET /api/domains/:id/ssl/info
@@ -125,7 +171,7 @@ router.post('/:id/ssl/validate', authenticateToken, validateSSLController);
  * @access  Private
  * @params  id - Domain ID
  */
-router.get('/:id/ssl/info', authenticateToken, getSSLInfoController);
+router.get('/:id/ssl/info', authenticateToken, domainCheckLimiter, getSSLInfoController);
 
 /**
  * @route   GET /api/domains/:id/ssl/expiration
@@ -136,21 +182,13 @@ router.get('/:id/ssl/info', authenticateToken, getSSLInfoController);
 router.get('/:id/ssl/expiration', authenticateToken, checkSSLExpirationController);
 
 /**
- * @route   GET /api/domains/check/:domain
- * @desc    Check if domain is available
- * @access  Public (can be used before registration)
- * @params  domain - Domain name to check
- */
-router.get('/check/:domain', checkDomainAvailabilityController);
-
-/**
  * @route   POST /api/domains/:id/transfer
  * @desc    Transfer domain ownership to another user
- * @access  Private
+ * @access  Admin
  * @params  id - Domain ID
  * @body    toUserId - Target user ID
  */
-router.post('/:id/transfer', authenticateToken, transferDomainController);
+router.post('/:id/transfer', authenticateToken, requireAdminForTransfer, transferDomainController);
 
 /**
  * @route   GET /api/domains/:id/analytics
@@ -168,13 +206,5 @@ router.get('/:id/analytics', authenticateToken, getDomainAnalyticsController);
  * @params  id - Domain ID
  */
 router.get('/:id/expiration', authenticateToken, checkDomainExpirationController);
-
-/**
- * @route   GET /api/domains/expiring
- * @desc    Get all domains expiring within specified days
- * @access  Private
- * @query   days - Number of days (default: 30)
- */
-router.get('/expiring', authenticateToken, getExpiringDomainsController);
 
 export default router;

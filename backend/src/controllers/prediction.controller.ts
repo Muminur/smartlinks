@@ -1,9 +1,9 @@
 import { Request, Response, NextFunction } from 'express';
 import { predictionService } from '../services/prediction.service';
 import { ApiResponse } from '../types';
-import { logger } from '../utils/logger';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { NotFoundError } from '../utils/errorHandler';
+import { getRequiredParam } from '../utils/requestParams';
 
 /**
  * Get click prediction for a link
@@ -17,7 +17,7 @@ export const getPredictionController = async (
   try {
     const authReq = req as AuthRequest;
     const userId = authReq.user?.id;
-    const { linkId } = req.params;
+    const linkId = getRequiredParam(req, 'linkId');
 
     if (!userId) {
       const response: ApiResponse = {
@@ -40,7 +40,6 @@ export const getPredictionController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get prediction controller error:', error);
     next(error);
   }
 };
@@ -90,7 +89,6 @@ export const getBatchPredictionsController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get batch predictions controller error:', error);
     next(error);
   }
 };
@@ -130,7 +128,6 @@ export const getTrendingLinksController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get trending links controller error:', error);
     next(error);
   }
 };

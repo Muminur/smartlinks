@@ -26,7 +26,7 @@ export interface ILink {
   shortUrl: string;
   userId?: Types.ObjectId;
   folderId?: Types.ObjectId;
-  domain: string;
+  domain?: string;
   title?: string;
   description?: string;
   tags: string[];
@@ -42,6 +42,7 @@ export interface ILink {
   clicks: number;
   lastClickedAt?: Date;
   isActive: boolean;
+  deactivatedByExpiry?: boolean;
   utm: {
     source?: string;
     medium?: string;
@@ -112,9 +113,10 @@ const LinkSchema = new Schema<ILinkDocument, ILinkModel>(
       ref: 'Folder',
       default: null,
     },
+    // Only set for custom domains. Older links may hold the placeholder 'short.link' or the
+    // platform's own host instead (see PLACEHOLDER_DOMAIN).
     domain: {
       type: String,
-      default: 'short.link',
       trim: true,
       lowercase: true,
     },
@@ -184,7 +186,10 @@ const LinkSchema = new Schema<ILinkDocument, ILinkModel>(
     isActive: {
       type: Boolean,
       default: true,
-      index: true,
+    },
+    // Set when expiry, not the owner, switched the link off: extending it switches it on again
+    deactivatedByExpiry: {
+      type: Boolean,
     },
     utm: {
       source: {
@@ -253,10 +258,12 @@ LinkSchema.index({ userId: 1, createdAt: -1 }); // Compound index for user's lin
 LinkSchema.index({ userId: 1, folderId: 1 }); // Index for folder-based queries
 LinkSchema.index({ folderId: 1 }); // Index for folder lookups
 LinkSchema.index({ originalUrl: 1 });
-LinkSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0, sparse: true }); // TTL index
+// Finds expired links that still count towards the plan limit. Not a TTL index: expired links
+// are kept, so that they answer 410 and nobody else can take over their slug.
+LinkSchema.index({ isActive: 1, expiresAt: 1 });
 LinkSchema.index({ domain: 1 });
 LinkSchema.index({ tags: 1 });
-// isActive index is created by index: true on line 164
+LinkSchema.index({ isActive: 1, clicks: -1 }); // Most clicked active links; also serves isActive alone
 
 // Pre-save middleware to hash password if provided
 LinkSchema.pre('save', async function (next) {
@@ -332,9 +339,22 @@ LinkSchema.virtual('isAccessible').get(function () {
   return link.isActive && !link.isExpired() && !link.isMaxClicksReached();
 });
 
+// The password hash must never leave the server: serialised links only say whether there
+// is one, and only if the password was loaded (otherwise it is unknown)
+const hidePasswordHash = (
+  _doc: unknown,
+  ret: { password?: string; isPasswordProtected?: boolean }
+): unknown => {
+  if ('password' in ret) {
+    ret.isPasswordProtected = !!ret.password;
+    delete ret.password;
+  }
+  return ret;
+};
+
 // Ensure virtuals are included in JSON output
-LinkSchema.set('toJSON', { virtuals: true });
-LinkSchema.set('toObject', { virtuals: true });
+LinkSchema.set('toJSON', { virtuals: true, transform: hidePasswordHash });
+LinkSchema.set('toObject', { virtuals: true, transform: hidePasswordHash });
 
 // Create and export the Link model
 const Link = mongoose.model<ILinkDocument, ILinkModel>('Link', LinkSchema);

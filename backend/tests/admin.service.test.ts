@@ -1,5 +1,4 @@
-import mongoose, { Types } from 'mongoose';
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import { Types } from 'mongoose';
 import { AdminService } from '../src/services/admin.service';
 import User, { IUserDocument } from '../src/models/user.model';
 import Link, { ILinkDocument } from '../src/models/link.model';
@@ -9,24 +8,14 @@ import Ticket from '../src/models/ticket.model';
 import SystemConfig from '../src/models/systemConfig.model';
 import { ForbiddenError, NotFoundError, ValidationError } from '../src/utils/errorHandler';
 
-// Skipping due to MongoMemoryServer instability (SIGABRT errors)
-describe.skip('AdminService', () => {
-  let mongoServer: MongoMemoryServer;
+describe('AdminService', () => {
   let adminService: AdminService;
   let adminUserId: string;
   let regularUserId: string;
   let testLinkId: string;
 
-  beforeAll(async () => {
-    mongoServer = await MongoMemoryServer.create();
-    const mongoUri = mongoServer.getUri();
-    await mongoose.connect(mongoUri);
+  beforeAll(() => {
     adminService = new AdminService();
-  });
-
-  afterAll(async () => {
-    await mongoose.disconnect();
-    await mongoServer.stop();
   });
 
   beforeEach(async () => {
@@ -649,7 +638,7 @@ describe.skip('AdminService', () => {
         const result = await adminService.createBackup(adminUserId, 'Full system backup');
 
         expect(result).toHaveProperty('backupId');
-        expect(result).toHaveProperty('status', 'initiated');
+        expect(result).toHaveProperty('status', 'completed');
         expect(result).toHaveProperty('collections');
 
         // Verify audit log

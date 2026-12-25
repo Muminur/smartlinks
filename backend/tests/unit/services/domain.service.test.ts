@@ -547,7 +547,7 @@ describe('DomainService', () => {
       expect(result.userId.toString()).toBe(toUserId);
       expect(mockDomain.save).toHaveBeenCalled();
       expect(Link.updateMany).toHaveBeenCalledWith(
-        { domain: 'transfer.com' },
+        { domain: 'transfer.com', userId: new Types.ObjectId(fromUserId) },
         { $set: { userId: new Types.ObjectId(toUserId) } }
       );
     });
@@ -574,7 +574,7 @@ describe('DomainService', () => {
 
       expect(Link.updateMany).toHaveBeenCalledTimes(1);
       expect(Link.updateMany).toHaveBeenCalledWith(
-        { domain: 'migrate.com' },
+        { domain: 'migrate.com', userId: new Types.ObjectId(fromUserId) },
         { $set: { userId: new Types.ObjectId(toUserId) } }
       );
     });

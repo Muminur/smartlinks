@@ -9,16 +9,107 @@ import {
   extractUtmParams,
   getGeolocation,
   getClientIp,
+  dailyVisitorsKey,
 } from '../utils/analytics.utils';
+import { getRedisClient } from '../config/redis';
 import { CacheService } from '../services/cache.service';
 import { websocketService, ClickEventData } from '../services/websocket.service';
+import { webhookService } from '../services/webhook.service';
+
+/** An owner's webhooks receive at most one link.clicked delivery per window */
+const CLICK_WEBHOOK_WINDOW_MS = 10_000;
+// Bounds on what is kept in memory between deliveries
+const MAX_CLICK_WEBHOOK_OWNERS = 1000;
+const MAX_LINKS_PER_CLICK_WEBHOOK = 100;
+
+interface ClickedLink {
+  linkId: string;
+  slug: string;
+  clicks: number;
+  lastClick: {
+    timestamp: string;
+    country: string | null;
+    device: string;
+    referrer: string | null;
+  };
+}
+
+interface ClickBatch {
+  clicks: number;
+  links: Map<string, ClickedLink>;
+}
+
+/** Clicks waiting for each owner's next delivery; an entry exists while a window is open */
+const clickBatches = new Map<string, ClickBatch>();
+
+const addToBatch = (batch: ClickBatch, click: ClickEventData): void => {
+  batch.clicks += 1;
+  const known = batch.links.get(click.linkId);
+  if (!known && batch.links.size >= MAX_LINKS_PER_CLICK_WEBHOOK) {
+    return; // Still part of the batch's total
+  }
+  batch.links.set(click.linkId, {
+    linkId: click.linkId,
+    slug: click.slug,
+    clicks: (known?.clicks ?? 0) + 1,
+    lastClick: {
+      timestamp: click.timestamp.toISOString(),
+      country: click.location.country,
+      device: click.device.type,
+      referrer: click.referrer.domain,
+    },
+  });
+};
+
+/** Send an owner's pending clicks, then open the next window. Never rejects. */
+const deliverClickBatch = async (userId: string): Promise<void> => {
+  const batch = clickBatches.get(userId);
+  if (!batch?.clicks) {
+    clickBatches.delete(userId); // A quiet window: stop until the next click
+    return;
+  }
+  clickBatches.set(userId, { clicks: 0, links: new Map() });
+
+  try {
+    await webhookService.triggerWebhooks(userId, 'link.clicked', {
+      clicks: batch.clicks,
+      links: [...batch.links.values()],
+    });
+  } catch (error) {
+    logger.error('Error triggering click webhooks:', error);
+  }
+
+  // Counted from the end of the delivery, so a slow receiver never has two at once
+  setTimeout(() => void deliverClickBatch(userId), CLICK_WEBHOOK_WINDOW_MS).unref();
+};
+
+/**
+ * Announce a click to its owner's webhooks without waiting for them. The first click
+ * goes out at once; those that follow are combined into one delivery per window.
+ */
+const queueClickWebhook = (click: ClickEventData): void => {
+  const open = clickBatches.get(click.userId);
+  if (open) {
+    addToBatch(open, click);
+    return;
+  }
+  if (clickBatches.size >= MAX_CLICK_WEBHOOK_OWNERS) {
+    logger.debug('Too many owners with pending click webhooks, skipping one');
+    return;
+  }
+  const batch: ClickBatch = { clicks: 0, links: new Map() };
+  addToBatch(batch, click);
+  clickBatches.set(click.userId, batch);
+  void deliverClickBatch(click.userId);
+};
 
 /**
  * Track click event asynchronously
  * This function MUST NOT block the redirect response
  * @param req - Express request object
  * @param linkId - Link document ID
- * @param userId - User ID who owns the link
+ * @param userId - User ID who owns the link, or '' for an anonymous link. Those only
+ *   have their click counter increased: no user could query a per-click record.
  * @param slug - Link slug for cache invalidation
  */
 export const trackClick = async (
@@ -73,9 +164,13 @@ export const trackClick = async (
     };
 
     // Save to database asynchronously
-    Analytics.create(analyticsData).catch((error) => {
-      logger.error('Error saving analytics:', error);
-    });
+    if (userId) {
+      Analytics.create(analyticsData)
+        .then(() => recordDailyVisitor(linkId, hashedIp, analyticsData.timestamp))
+        .catch((error) => {
+          logger.error('Error saving analytics:', error);
+        });
+    }
 
     // Emit WebSocket event for real-time analytics
     const clickEventData: ClickEventData = {
@@ -119,10 +214,46 @@ export const trackClick = async (
     // Increment click count (with optimistic cache update)
     await incrementClickCount(linkId, slug);
 
+    if (userId) {
+      queueClickWebhook(clickEventData);
+    }
+
     logger.debug(`Tracked click for link: ${slug} from ${location.country || 'Unknown'}`);
   } catch (error) {
     // Log error but don't throw - analytics failure shouldn't break redirects
     logger.error('Error in trackClick:', error);
+  }
+};
+
+const DAILY_VISITORS_TTL_SECONDS = 48 * 60 * 60;
+
+/**
+ * Add the visitor of a stored click to the link's set for the day, which
+ * analytics.service reads. The set only ever mirrors the stored records: when it has to
+ * be created, it starts from the day's records, so that a set lost to a Redis restart
+ * does not come back incomplete.
+ */
+const recordDailyVisitor = async (
+  linkId: string,
+  hashedIp: string,
+  timestamp: Date
+): Promise<void> => {
+  const redis = getRedisClient();
+  if (!redis?.isReady) return;
+
+  try {
+    const key = dailyVisitorsKey(linkId, timestamp);
+    const visitors = (await redis.exists(key))
+      ? [hashedIp]
+      : await Analytics.distinct('ip', {
+          linkId,
+          timestamp: { $gte: new Date(new Date(timestamp).setUTCHours(0, 0, 0, 0)) },
+        });
+    await redis.sAdd(key, visitors);
+    await redis.expire(key, DAILY_VISITORS_TTL_SECONDS);
+  } catch (error) {
+    // Readers count the stored records instead
+    logger.debug('Could not record daily visitor:', error);
   }
 };
 
@@ -166,7 +297,8 @@ export const batchTrackClicks = async (
   }>
 ): Promise<void> => {
   try {
-    const analyticsRecords = clicks.map((click) => {
+    // Anonymous links are only counted, see trackClick
+    const analyticsRecords = clicks.filter((click) => click.userId).map((click) => {
       const userAgent = click.req.headers['user-agent'] || '';
       const referrerUrl = click.req.headers.referer || click.req.headers.referrer;
       const ip = getClientIp(click.req);
@@ -306,7 +438,7 @@ export const isLegitimateClick = async (req: Request, slug: string): Promise<boo
     await redis.expire(rateLimitKey, 60); // 1 minute TTL
 
     if (clickCount > 10) {
-      logger.warn(`Suspicious click activity from IP: ${ip} for link: ${slug}`);
+      logger.warn(`Suspicious click activity from visitor ${hashedIp} for link: ${slug}`);
       return false;
     }
 

@@ -91,12 +91,13 @@ describe('Auth Middleware', () => {
       const res = mockResponse();
 
       (CacheService.get as jest.Mock).mockResolvedValue(mockUser);
+      (authService.verifyAccessToken as jest.Mock).mockReturnValue(mockUser);
 
       await authenticateToken(req, res, mockNext);
 
       expect(mockNext).toHaveBeenCalledWith();
       expect(req.user).toEqual(mockUser);
-      expect(authService.verifyAccessToken).not.toHaveBeenCalled();
+      expect(authService.verifyAccessToken).toHaveBeenCalledWith('cached-token');
       expect(authService.getUserById).not.toHaveBeenCalled();
     });
 

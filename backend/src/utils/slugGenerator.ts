@@ -3,11 +3,12 @@ import Link from '../models/link.model';
 import { logger } from './logger';
 
 /**
- * Custom alphabet for slug generation
- * Using URL-safe characters: lowercase, uppercase, and digits
- * Excludes potentially confusing characters like 0/O, 1/l/I
+ * Alphabet for generated slugs: lowercase letters and digits, without the
+ * easily confused 0, 1 and l. Lowercase only, because the model stores slugs in
+ * lowercase and redirects ignore case: capitals would only make the short URL
+ * differ from the stored slug.
  */
-const ALPHABET = 'abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const ALPHABET = 'abcdefghijkmnopqrstuvwxyz23456789';
 
 /**
  * Default slug length
@@ -18,6 +19,9 @@ const DEFAULT_SLUG_LENGTH = 6;
  * Maximum retry attempts for slug generation
  */
 const MAX_RETRIES = 5;
+
+const describe = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
 
 /**
  * Generate a unique random slug using nanoid
@@ -46,13 +50,11 @@ export async function generateUniqueSlug(length: number = DEFAULT_SLUG_LENGTH): 
 
       logger.warn(`Slug collision detected: ${slug} (attempt ${attempts}/${MAX_RETRIES})`);
     } catch (error) {
-      logger.error('Error checking slug uniqueness:', error);
-      throw new Error('Database error while generating slug');
+      throw new Error(`Database error while generating slug: ${describe(error)}`, { cause: error });
     }
   }
 
   // If we've exhausted all retries, throw an error
-  logger.error(`Failed to generate unique slug after ${MAX_RETRIES} attempts`);
   throw new Error('Unable to generate unique slug. Please try again.');
 }
 
@@ -98,8 +100,9 @@ export async function isSlugAvailable(slug: string): Promise<boolean> {
     const existingLink = await Link.findOne({ slug: slug.toLowerCase() });
     return !existingLink;
   } catch (error) {
-    logger.error('Error checking slug availability:', error);
-    throw new Error('Database error while checking slug availability');
+    throw new Error(`Database error while checking slug availability: ${describe(error)}`, {
+      cause: error,
+    });
   }
 }
 
@@ -142,6 +145,19 @@ const RESERVED_SLUGS = [
   'metrics',
   'docs',
   'documentation',
+  // Top-level paths of the frontend: behind one domain these never reach the
+  // redirect handler. Keep in step with the pattern in docker/nginx/nginx.conf.
+  'forgot-password',
+  'reset-password',
+  'verify-email',
+  'offline',
+  'cookies',
+  'icon',
+  'apple-icon',
+  'opengraph-image',
+  'manifest',
+  'sw',
+  '_next',
 ];
 
 /**

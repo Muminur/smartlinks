@@ -53,6 +53,9 @@ export interface IAnalyticsModel extends Model<IAnalyticsDocument> {
   getAnalyticsByUser(userId: string, startDate?: Date, endDate?: Date): Promise<IAnalyticsDocument[]>;
 }
 
+/** A visitor IP that analytics.utils hashIp() has already hashed */
+const HASHED_IP = /^[a-f0-9]{16}$/;
+
 // Analytics schema definition
 const AnalyticsSchema = new Schema<IAnalyticsDocument, IAnalyticsModel>(
   {
@@ -79,7 +82,7 @@ const AnalyticsSchema = new Schema<IAnalyticsDocument, IAnalyticsModel>(
           // Basic IP validation (IPv4 and IPv6)
           const ipv4Regex = /^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$/;
           const ipv6Regex = /^(?:[A-F0-9]{1,4}:){7}[A-F0-9]{1,4}$/i;
-          return ipv4Regex.test(ip) || ipv6Regex.test(ip) || ip === '::1' || ip === 'localhost';
+          return HASHED_IP.test(ip) || ipv4Regex.test(ip) || ipv6Regex.test(ip) || ip === '::1' || ip === 'localhost';
         },
         message: 'Invalid IP address format',
       },
@@ -267,8 +270,9 @@ AnalyticsSchema.statics.getAnalyticsByUser = async function (
 AnalyticsSchema.pre('save', async function (next) {
   const analytics = this as IAnalyticsDocument;
 
-  // Hash IP address for privacy (simple hash for demonstration)
-  if (analytics.isModified('ip')) {
+  // Hash IP address for privacy (simple hash for demonstration). Click tracking hashes
+  // it beforehand, with the same function for single and bulk inserts.
+  if (analytics.isModified('ip') && !HASHED_IP.test(analytics.ip)) {
     analytics.ip = crypto
       .createHash('sha256')
       .update(analytics.ip + (process.env.IP_HASH_SECRET || 'default-secret'))

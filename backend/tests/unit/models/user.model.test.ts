@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import User from '../../../src/models/user.model';
+import User, { hashToken } from '../../../src/models/user.model';
 
 // Generate unique email for each test to avoid conflicts
 const uniqueEmail = () => `test-${Date.now()}-${Math.random().toString(36).substring(7)}@example.com`;
@@ -344,36 +344,8 @@ describe('User Model Validation', () => {
       const token = user.generateEmailVerificationToken();
       expect(token).toBeTruthy();
       expect(token.length).toBeGreaterThan(10);
-      expect(user.emailVerificationToken).toBe(token);
+      expect(user.emailVerificationToken).toBe(hashToken(token));
       expect(user.emailVerificationExpires).toBeInstanceOf(Date);
-    });
-  });
-
-  describe('JWT token generation', () => {
-    it('should generate auth token', async () => {
-      const user = new User({
-        email: uniqueEmail(),
-        password: 'password123',
-        name: 'Test User',
-      });
-      await user.save();
-
-      const token = user.generateAuthToken();
-      expect(token).toBeTruthy();
-      expect(token.split('.')).toHaveLength(3); // JWT has 3 parts
-    });
-
-    it('should generate refresh token', async () => {
-      const user = new User({
-        email: uniqueEmail(),
-        password: 'password123',
-        name: 'Test User',
-      });
-      await user.save();
-
-      const token = user.generateRefreshToken();
-      expect(token).toBeTruthy();
-      expect(token.split('.')).toHaveLength(3); // JWT has 3 parts
     });
   });
 

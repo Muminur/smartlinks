@@ -1,7 +1,18 @@
 import mongoose from 'mongoose';
 
-// Remote MongoDB URL for all tests
-const REMOTE_MONGO_URL = process.env.TEST_MONGODB_URI || 'mongodb://root:REDACTED_MONGO_PASSWORD@YOUR_SERVER_IP:54455/tinyurl_test?directConnection=true&authSource=admin';
+// Connection string for the test database. tests/globalSetup.ts starts an
+// in-memory MongoDB and publishes its URI here; export TEST_MONGODB_URI yourself
+// to run against a disposable database you manage. Never hard-code a URI.
+const getTestMongoUri = (): string => {
+  const uri = process.env.TEST_MONGODB_URI;
+  if (!uri) {
+    throw new Error(
+      'TEST_MONGODB_URI is not set. It is normally provided by tests/globalSetup.ts; ' +
+        'check that jest.config.js still registers it as globalSetup.'
+    );
+  }
+  return uri;
+};
 
 // Mock Redis globally
 jest.mock('../src/config/redis', () => ({
@@ -30,6 +41,11 @@ jest.mock('../src/config/redis', () => ({
     quit: jest.fn().mockResolvedValue(undefined),
   },
   connectRedis: jest.fn().mockResolvedValue(true),
+  // Same surface as the real module: tests run with Redis unavailable, so code
+  // under test takes its "no cache" path unless a test installs its own mock.
+  getRedisClient: jest.fn().mockReturnValue(null),
+  isRedisAvailable: jest.fn().mockReturnValue(false),
+  disconnectRedis: jest.fn().mockResolvedValue(undefined),
 }));
 
 // Mock logger to reduce noise
@@ -44,7 +60,8 @@ jest.mock('../src/utils/logger', () => ({
 
 beforeAll(async () => {
   // Determine if this test needs a database connection
-  const testFile = expect.getState().testPath || '';
+  // Normalise Windows separators so the path checks below work on every OS
+  const testFile = (expect.getState().testPath || '').replace(/\\/g, '/');
 
   // Tests that DON'T need database (pure unit tests)
   const noDatabaseNeeded = testFile.includes('utils/') ||
@@ -77,15 +94,14 @@ beforeAll(async () => {
       await mongoose.disconnect();
     }
 
-    // Always connect to remote MongoDB
-    await mongoose.connect(REMOTE_MONGO_URL, {
+    await mongoose.connect(getTestMongoUri(), {
       serverSelectionTimeoutMS: 30000, // 30 second timeout
       socketTimeoutMS: 30000,
     });
 
-    console.log('Connected to remote MongoDB for tests');
+    console.log('Connected to test MongoDB');
   } catch (error) {
-    console.error('Failed to connect to remote MongoDB:', error);
+    console.error('Failed to connect to test MongoDB:', error);
     throw error; // Fail fast if we can't connect
   }
 }, 60000); // 60 second timeout for setup

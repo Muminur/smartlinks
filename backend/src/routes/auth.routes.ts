@@ -27,12 +27,14 @@ import {
   resendVerificationSchema,
   changePasswordSchema,
 } from '../middleware/auth.validation';
-import {
-  authenticateToken,
-  extractUserId,
-} from '../middleware/auth.middleware';
+import { authenticateToken } from '../middleware/auth.middleware';
 import { validateRequest, validateParams } from '../middleware/validateRequest';
-import { authLimiter } from '../middleware/rateLimiter';
+import {
+  authLimiter,
+  changePasswordLimiter,
+  emailRequestIpLimiter,
+  emailRequestTargetLimiter,
+} from '../middleware/rateLimiter';
 
 const router = Router();
 
@@ -78,8 +80,9 @@ router.get(
  */
 router.post(
   '/resend-verification',
-  authLimiter,
+  emailRequestIpLimiter,
   validateRequest(resendVerificationSchema),
+  emailRequestTargetLimiter,
   resendVerificationController
 );
 
@@ -90,8 +93,9 @@ router.post(
  */
 router.post(
   '/forgot-password',
-  authLimiter,
+  emailRequestIpLimiter,
   validateRequest(forgotPasswordSchema),
+  emailRequestTargetLimiter,
   forgotPasswordController
 );
 
@@ -119,12 +123,11 @@ router.post(
 
 /**
  * @route   POST /api/auth/logout
- * @desc    Logout user (invalidate refresh token)
- * @access  Private
+ * @desc    Logout user (end the current session)
+ * @access  Public (requires the refresh cookie or an access token)
  */
 router.post(
   '/logout',
-  extractUserId,
   logoutController
 );
 
@@ -147,6 +150,7 @@ router.get(
 router.put(
   '/change-password',
   authenticateToken,
+  changePasswordLimiter,
   validateRequest(changePasswordSchema),
   changePasswordController
 );

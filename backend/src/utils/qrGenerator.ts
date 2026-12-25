@@ -41,13 +41,12 @@ export const generateQRCode = async (
       type: 'image/png',
     });
 
-    logger.debug(`QR code generated for URL: ${url} (${qrCodeDataURL.length} bytes)`);
+    logger.debug(`QR code generated (${qrCodeDataURL.length} bytes)`);
 
     return qrCodeDataURL;
   } catch (error: unknown) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    logger.error('QR code generation error:', error);
-    throw new Error(`Failed to generate QR code: ${errorMessage}`);
+    throw new Error(`Failed to generate QR code: ${errorMessage}`, { cause: error });
   }
 };
 
@@ -72,8 +71,7 @@ export const generateQRCodeSVG = async (url: string): Promise<string> => {
     return svg;
   } catch (error: unknown) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    logger.error('QR code SVG generation error:', error);
-    throw new Error(`Failed to generate QR code SVG: ${errorMessage}`);
+    throw new Error(`Failed to generate QR code SVG: ${errorMessage}`, { cause: error });
   }
 };
 
@@ -98,8 +96,7 @@ export const generateQRCodeBuffer = async (url: string): Promise<Buffer> => {
     return buffer;
   } catch (error: unknown) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    logger.error('QR code buffer generation error:', error);
-    throw new Error(`Failed to generate QR code buffer: ${errorMessage}`);
+    throw new Error(`Failed to generate QR code buffer: ${errorMessage}`, { cause: error });
   }
 };
 

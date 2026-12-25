@@ -621,7 +621,7 @@ describe('Link Model Validation', () => {
   });
 
   describe('domain field', () => {
-    it('should default domain to short.link', async () => {
+    it('should store no domain by default', async () => {
       const link = new Link({
         slug: uniqueSlug(),
         originalUrl: 'https://example.com',
@@ -630,7 +630,7 @@ describe('Link Model Validation', () => {
       });
       await link.save();
 
-      expect(link.domain).toBe('short.link');
+      expect(link.domain).toBeUndefined();
     });
 
     it('should convert domain to lowercase', async () => {

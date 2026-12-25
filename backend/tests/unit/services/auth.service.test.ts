@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import * as jwt from 'jsonwebtoken';
 import { authService } from '../../../src/services/auth.service';
 import { emailService } from '../../../src/services/email.service';
-import User, { IUserDocument } from '../../../src/models/user.model';
+import User, { hashToken, IUserDocument } from '../../../src/models/user.model';
 import {
   UnauthorizedError,
   NotFoundError,
@@ -159,9 +159,9 @@ describe('AuthService', () => {
     it('should store refresh token in user document', async () => {
       const { user, tokens } = await authService.register(validRegisterData);
 
-      const savedUser = await User.findOne({ email: user.email }).select('+refreshToken');
+      const savedUser = await User.findOne({ email: user.email }).select('+sessions');
       expect(savedUser).toBeDefined();
-      expect(savedUser?.refreshToken).toBe(tokens.refreshToken);
+      expect(savedUser?.sessions?.at(-1)?.tokenHash).toBe(hashToken(tokens.refreshToken));
     });
   });
 
@@ -241,9 +241,9 @@ describe('AuthService', () => {
         password: testUser.password,
       });
 
-      const savedUser = await User.findOne({ email: user.email }).select('+refreshToken');
+      const savedUser = await User.findOne({ email: user.email }).select('+sessions');
       expect(savedUser).toBeDefined();
-      expect(savedUser?.refreshToken).toBe(tokens.refreshToken);
+      expect(savedUser?.sessions?.at(-1)?.tokenHash).toBe(hashToken(tokens.refreshToken));
     });
 
     it('should generate new tokens on each login', async () => {
@@ -277,8 +277,7 @@ describe('AuthService', () => {
         name: 'Verify User',
       });
 
-      const savedUser = await User.findOne({ email: testEmail }).select('+emailVerificationToken');
-      verificationToken = savedUser!.emailVerificationToken!;
+      verificationToken = (emailService.sendVerificationEmail as jest.Mock).mock.calls[0][1];
     });
 
     it('should verify email with valid token', async () => {
@@ -377,7 +376,7 @@ describe('AuthService', () => {
       const fakeUserId = new mongoose.Types.ObjectId();
       // Create a valid token but for a user that doesn't exist
       const fakeToken = jwt.sign(
-        { id: fakeUserId.toString(), email: 'fake@example.com', role: 'user' },
+        { id: fakeUserId.toString(), email: 'fake@example.com', role: 'user', sid: 'fake-session' },
         config.JWT_REFRESH_SECRET,
         { expiresIn: '7d' }
       );
@@ -392,9 +391,9 @@ describe('AuthService', () => {
 
       const tokens = await authService.refreshToken(refreshToken);
 
-      const updatedUser = await User.findOne({ email: testEmail }).select('+refreshToken');
-      expect(updatedUser?.refreshToken).toBe(tokens.refreshToken);
-      expect(updatedUser?.refreshToken).not.toBe(refreshToken);
+      const updatedUser = await User.findOne({ email: testEmail }).select('+sessions');
+      expect(updatedUser?.sessions?.[0].tokenHash).toBe(hashToken(tokens.refreshToken));
+      expect(updatedUser?.sessions?.[0].tokenHash).not.toBe(hashToken(refreshToken));
     });
   });
 
@@ -463,8 +462,7 @@ describe('AuthService', () => {
 
       await authService.forgotPassword(testEmail);
 
-      const updatedUser = await User.findOne({ email: testEmail }).select('+resetPasswordToken');
-      resetToken = updatedUser!.resetPasswordToken!;
+      resetToken = (emailService.sendPasswordResetEmail as jest.Mock).mock.calls[0][1];
     });
 
     it('should reset password with valid token', async () => {
@@ -513,15 +511,13 @@ describe('AuthService', () => {
     });
 
     it('should invalidate all refresh tokens', async () => {
-      const oldRefreshToken = (await User.findOne({ email: testEmail }).select('+refreshToken'))
-        ?.refreshToken;
-      expect(oldRefreshToken).toBeDefined();
+      const oldSessions = (await User.findOne({ email: testEmail }).select('+sessions'))?.sessions;
+      expect(oldSessions).toHaveLength(1);
 
       await authService.resetPassword(resetToken, 'NewPassword456!');
 
-      const updatedUser = await User.findOne({ email: testEmail }).select('+refreshToken');
-      // Mongoose returns null for cleared optional fields
-      expect(updatedUser?.refreshToken).toBeFalsy();
+      const updatedUser = await User.findOne({ email: testEmail }).select('+sessions');
+      expect(updatedUser?.sessions).toHaveLength(0);
     });
 
     it('should send password changed email', async () => {
@@ -546,14 +542,13 @@ describe('AuthService', () => {
     });
 
     it('should clear refresh token', async () => {
-      const beforeUser = await User.findOne({ email: testEmail }).select('+refreshToken');
-      expect(beforeUser?.refreshToken).toBeDefined();
+      const beforeUser = await User.findOne({ email: testEmail }).select('+sessions');
+      expect(beforeUser?.sessions).toHaveLength(1);
 
       await authService.logout(String(user._id));
 
-      const afterUser = await User.findOne({ email: testEmail }).select('+refreshToken');
-      // Mongoose returns null for cleared optional fields
-      expect(afterUser?.refreshToken).toBeFalsy();
+      const afterUser = await User.findOne({ email: testEmail }).select('+sessions');
+      expect(afterUser?.sessions).toHaveLength(0);
     });
 
     it('should throw NotFoundError for non-existent user', async () => {
@@ -632,6 +627,7 @@ describe('AuthService', () => {
 
   describe('resendVerificationEmail', () => {
     let testEmail: string;
+    let verificationToken: string;
 
     beforeEach(async () => {
       testEmail = `resend-${Date.now()}-${Math.random()}@example.com`;
@@ -640,6 +636,7 @@ describe('AuthService', () => {
         password: 'Password123!',
         name: 'Resend User',
       });
+      verificationToken = (emailService.sendVerificationEmail as jest.Mock).mock.calls[0][1];
       jest.clearAllMocks(); // Clear previous email sends
     });
 
@@ -674,8 +671,7 @@ describe('AuthService', () => {
 
     it('should throw ValidationError for already verified email', async () => {
       // Verify the email first
-      const savedUser = await User.findOne({ email: testEmail }).select('+emailVerificationToken');
-      await authService.verifyEmail(savedUser!.emailVerificationToken!);
+      await authService.verifyEmail(verificationToken);
 
       await expect(authService.resendVerificationEmail(testEmail)).rejects.toThrow(
         ValidationError

@@ -1,7 +1,8 @@
 import Joi from 'joi';
 import { Request, Response, NextFunction } from 'express';
 import { ValidationError } from '../utils/errorHandler';
-import { logger } from '../utils/logger';
+import { completeDateRange } from './userAnalytics.validation';
+import { setValidatedQuery } from './validateRequest';
 
 /**
  * Joi schema for MongoDB ObjectId validation
@@ -42,6 +43,38 @@ const dateSchema = Joi.date().iso().messages({
   'date.format': 'Date must be in ISO 8601 format',
 });
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+const MAX_RANGE_DAYS = 2 * 365;
+
+/** Longest range per timeline period, in days */
+const TIMELINE_MAX_DAYS: Record<string, number> = {
+  hour: 7,
+  day: 365,
+  week: 2 * 365,
+  month: 5 * 365,
+  year: 10 * 365,
+};
+
+/**
+ * Fill in missing dates, then check the range. In this order, leaving out a
+ * date does not get around the limit.
+ */
+const checkDateRange = (
+  value: { startDate?: Date; endDate?: Date },
+  helpers: Joi.CustomHelpers,
+  maxDays: number,
+  tooLong: string
+): unknown => {
+  const range = completeDateRange(value, maxDays);
+  if (range.startDate >= range.endDate) {
+    return helpers.message({ custom: 'Start date must be before end date' });
+  }
+  if (range.endDate.getTime() - range.startDate.getTime() > maxDays * DAY_MS) {
+    return helpers.message({ custom: tooLong });
+  }
+  return { ...value, ...range };
+};
+
 /**
  * Joi schema for pagination parameters
  */
@@ -71,29 +104,9 @@ const dateRangeSchema = Joi.object({
   }),
   page: Joi.number().integer().min(1).default(1),
   limit: Joi.number().integer().min(1).max(1000).default(100),
-}).custom((value, helpers) => {
-  // Ensure startDate is before endDate if both are provided
-  if (value.startDate && value.endDate) {
-    const start = new Date(value.startDate);
-    const end = new Date(value.endDate);
-
-    if (start >= end) {
-      return helpers.error('date.range', {
-        message: 'Start date must be before end date',
-      });
-    }
-
-    // Ensure date range is not more than 2 years
-    const maxRange = 2 * 365 * 24 * 60 * 60 * 1000; // 2 years in milliseconds
-    if (end.getTime() - start.getTime() > maxRange) {
-      return helpers.error('date.range', {
-        message: 'Date range cannot exceed 2 years',
-      });
-    }
-  }
-
-  return value;
-});
+}).custom((value, helpers) =>
+  checkDateRange(value, helpers, MAX_RANGE_DAYS, 'Date range cannot exceed 2 years')
+);
 
 /**
  * Joi schema for timeline period parameter
@@ -108,37 +121,13 @@ const timelinePeriodSchema = Joi.object({
   startDate: dateSchema.optional(),
   endDate: dateSchema.optional(),
 }).custom((value, helpers) => {
-  // Validate date range if provided
-  if (value.startDate && value.endDate) {
-    const start = new Date(value.startDate);
-    const end = new Date(value.endDate);
-
-    if (start >= end) {
-      return helpers.error('date.range', {
-        message: 'Start date must be before end date',
-      });
-    }
-
-    // Ensure date range is appropriate for the period
-    const maxRanges: Record<string, number> = {
-      hour: 7 * 24 * 60 * 60 * 1000, // 7 days for hourly data
-      day: 365 * 24 * 60 * 60 * 1000, // 1 year for daily data
-      week: 2 * 365 * 24 * 60 * 60 * 1000, // 2 years for weekly data
-      month: 5 * 365 * 24 * 60 * 60 * 1000, // 5 years for monthly data
-      year: 10 * 365 * 24 * 60 * 60 * 1000, // 10 years for yearly data
-    };
-
-    const period = value.period || 'day';
-    const maxRange = maxRanges[period];
-
-    if (end.getTime() - start.getTime() > maxRange) {
-      return helpers.error('date.range', {
-        message: `Date range for '${period}' period cannot exceed the allowed limit`,
-      });
-    }
-  }
-
-  return value;
+  const maxDays = TIMELINE_MAX_DAYS[value.period];
+  return checkDateRange(
+    value,
+    helpers,
+    maxDays,
+    `Date range for '${value.period}' period cannot exceed ${maxDays} days`
+  );
 });
 
 /**
@@ -151,15 +140,15 @@ const compareLinksSchema = Joi.object({
       Joi.string().custom((value, helpers) => {
         const ids = value.split(',').map((id: string) => id.trim());
         if (ids.length < 1 || ids.length > 10) {
-          return helpers.error('array.length', {
-            message: 'Must provide between 1 and 10 link IDs',
+          return helpers.message({
+            custom: 'Must provide between 1 and 10 link IDs',
           });
         }
         // Validate each ID
         for (const id of ids) {
           if (!/^[0-9a-fA-F]{24}$/.test(id)) {
-            return helpers.error('string.pattern.base', {
-              message: `Invalid link ID format: ${id}`,
+            return helpers.message({
+              custom: `Invalid link ID format: ${id}`,
             });
           }
         }
@@ -174,7 +163,12 @@ const compareLinksSchema = Joi.object({
     }),
   startDate: dateSchema.optional(),
   endDate: dateSchema.optional(),
-});
+}).custom((value, helpers) =>
+  // Without any dates, links are compared over all time
+  value.startDate || value.endDate
+    ? checkDateRange(value, helpers, MAX_RANGE_DAYS, 'Date range cannot exceed 2 years')
+    : value
+);
 
 /**
  * Middleware to validate link ID parameter
@@ -198,7 +192,6 @@ export const validateLinkIdParam = (
     req.params = value;
     next();
   } catch (error) {
-    logger.error('Link ID validation error:', error);
     next(error);
   }
 };
@@ -220,10 +213,9 @@ export const validateDateRangeQuery = (
       throw new ValidationError(error.details[0].message);
     }
 
-    req.query = value;
+    setValidatedQuery(req, value);
     next();
   } catch (error) {
-    logger.error('Date range validation error:', error);
     next(error);
   }
 };
@@ -245,10 +237,9 @@ export const validateTimelineQuery = (
       throw new ValidationError(error.details[0].message);
     }
 
-    req.query = value;
+    setValidatedQuery(req, value);
     next();
   } catch (error) {
-    logger.error('Timeline validation error:', error);
     next(error);
   }
 };
@@ -275,10 +266,9 @@ export const validateCompareLinksQuery = (
       value.linkIds = value.linkIds.split(',').map((id: string) => id.trim());
     }
 
-    req.query = value;
+    setValidatedQuery(req, value);
     next();
   } catch (error) {
-    logger.error('Compare links validation error:', error);
     next(error);
   }
 };
@@ -300,10 +290,9 @@ export const validatePaginationQuery = (
       throw new ValidationError(error.details[0].message);
     }
 
-    req.query = value;
+    setValidatedQuery(req, value);
     next();
   } catch (error) {
-    logger.error('Pagination validation error:', error);
     next(error);
   }
 };
@@ -331,10 +320,9 @@ export const validateLinkAnalyticsQuery = (
       throw new ValidationError(error.details[0].message);
     }
 
-    req.query = value;
+    setValidatedQuery(req, value);
     next();
   } catch (error) {
-    logger.error('Link analytics query validation error:', error);
     next(error);
   }
 };

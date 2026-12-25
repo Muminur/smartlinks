@@ -15,6 +15,8 @@ build
 .env.development
 .env.production
 .env.test
+.env.*
+!.env.example
 
 # IDE
 .vscode
@@ -52,6 +54,7 @@ README.md
 uploads
 tmp
 temp
+backups
 
 # Database files
 *.sqlite

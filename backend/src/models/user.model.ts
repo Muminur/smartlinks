@@ -1,7 +1,21 @@
 import mongoose, { Schema, Document, Model } from 'mongoose';
 import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
-import { config } from '../config/env';
+import { createHash, randomBytes } from 'crypto';
+
+/** How secrets that only have to be recognised, not read back, are stored */
+export const hashToken = (token: string): string =>
+  createHash('sha256').update(token).digest('hex');
+
+/** One logged-in browser or device */
+export interface IUserSession {
+  sid: string;
+  /** Hash of the refresh token currently valid for this session */
+  tokenHash: string;
+  /** Hash of the token it replaced, still accepted for a moment after lastUsedAt */
+  previousHash?: string;
+  /** When the session was created or its token last rotated */
+  lastUsedAt: Date;
+}
 
 // User interface - represents a user document in MongoDB
 export interface IUser {
@@ -29,7 +43,9 @@ export interface IUser {
   emailVerificationExpires?: Date;
   resetPasswordToken?: string;
   resetPasswordExpires?: Date;
+  /** Legacy, no longer written: see sessions */
   refreshToken?: string;
+  sessions?: IUserSession[];
   twoFactorSecret?: string;
   lastLogin?: Date;
   // Admin moderation fields
@@ -53,7 +69,7 @@ export const ADMIN_PERMISSION_SETS = {
 } as const;
 
 // Sensitive fields that should never be exposed in API responses
-export const SENSITIVE_USER_FIELDS = '-password -refreshToken -emailVerificationToken -emailVerificationExpires -resetPasswordToken -resetPasswordExpires -twoFactorSecret';
+export const SENSITIVE_USER_FIELDS = '-password -refreshToken -emailVerificationToken -emailVerificationExpires -resetPasswordToken -resetPasswordExpires -twoFactorSecret -sessions';
 
 // Utility function to mask email for logging (PII protection)
 export const maskEmail = (email: string): string => {
@@ -68,8 +84,6 @@ export const maskEmail = (email: string): string => {
 // User document interface with methods
 export interface IUserDocument extends IUser, Document {
   comparePassword(candidatePassword: string): Promise<boolean>;
-  generateAuthToken(): string;
-  generateRefreshToken(): string;
   generateEmailVerificationToken(): string;
   generatePasswordResetToken(): string;
 }
@@ -195,6 +209,18 @@ const UserSchema = new Schema<IUserDocument, IUserModel>(
       default: null,
       select: false,
     },
+    sessions: {
+      type: [
+        {
+          _id: false,
+          sid: { type: String, required: true },
+          tokenHash: { type: String, required: true },
+          previousHash: String,
+          lastUsedAt: { type: Date, required: true },
+        },
+      ],
+      select: false,
+    },
     twoFactorSecret: {
       type: String,
       default: null,
@@ -267,6 +293,22 @@ UserSchema.pre('save', async function (next) {
   }
 });
 
+// Never part of a user's JSON form, whichever way the document was loaded:
+// `select: false` does not apply to documents created or modified in memory
+const JSON_HIDDEN_FIELDS = [
+  ...SENSITIVE_USER_FIELDS.split(' ').map((field) => field.slice(1)),
+  'adminPermissions',
+  '__v',
+];
+
+UserSchema.set('toJSON', {
+  transform: (_doc, ret) => {
+    const json = ret as unknown as Record<string, unknown>;
+    JSON_HIDDEN_FIELDS.forEach((field) => delete json[field]);
+    return json;
+  },
+});
+
 // Method to compare password for login
 UserSchema.methods.comparePassword = async function (
   candidatePassword: string
@@ -279,53 +321,23 @@ UserSchema.methods.comparePassword = async function (
   }
 };
 
-// Method to generate JWT access token
-UserSchema.methods.generateAuthToken = function (): string {
-  const user = this as IUserDocument;
-
-  const payload = {
-    id: user._id,
-    email: user.email,
-    role: user.role,
-  };
-
-  return jwt.sign(payload, config.JWT_SECRET, {
-    expiresIn: config.JWT_EXPIRE as jwt.SignOptions['expiresIn'],
-  });
-};
-
-// Method to generate JWT refresh token
-UserSchema.methods.generateRefreshToken = function (): string {
-  const user = this as IUserDocument;
-
-  const payload = {
-    id: user._id,
-  };
-
-  return jwt.sign(payload, config.JWT_REFRESH_SECRET, {
-    expiresIn: config.JWT_REFRESH_EXPIRE as jwt.SignOptions['expiresIn'],
-  });
-};
-
-// Generate email verification token
+// Generate email verification token. Only its hash is stored; the caller gets the token.
 UserSchema.methods.generateEmailVerificationToken = function (): string {
   const user = this as IUserDocument;
-  const token = Math.random().toString(36).substring(2, 15) +
-                Math.random().toString(36).substring(2, 15);
+  const token = randomBytes(32).toString('hex');
 
-  user.emailVerificationToken = token;
+  user.emailVerificationToken = hashToken(token);
   user.emailVerificationExpires = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 hours
 
   return token;
 };
 
-// Generate password reset token
+// Generate password reset token. Only its hash is stored; the caller gets the token.
 UserSchema.methods.generatePasswordResetToken = function (): string {
   const user = this as IUserDocument;
-  const token = Math.random().toString(36).substring(2, 15) +
-                Math.random().toString(36).substring(2, 15);
+  const token = randomBytes(32).toString('hex');
 
-  user.resetPasswordToken = token;
+  user.resetPasswordToken = hashToken(token);
   user.resetPasswordExpires = new Date(Date.now() + 60 * 60 * 1000); // 1 hour
 
   return token;

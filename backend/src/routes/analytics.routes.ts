@@ -15,6 +15,15 @@ import {
   generateCustomReportController,
   getAnalyticsAlertsController,
 } from '../controllers/analytics.controller';
+import {
+  getUserTimelineController,
+  getUserReferrersController,
+  getUserDevicesController,
+  getUserGeographicController,
+  getUserPerformanceController,
+  exportUserAnalyticsCSVController,
+  exportUserAnalyticsJSONController,
+} from '../controllers/userAnalytics.controller';
 import { authenticateToken } from '../middleware/auth.middleware';
 import {
   validateLinkIdParam,
@@ -23,13 +32,19 @@ import {
   validateCompareLinksQuery,
   validateLinkAnalyticsQuery,
 } from '../middleware/analytics.validation';
+import {
+  validateUserRangeQuery,
+  validateUserTimelineQuery,
+  userAnalyticsLimiter,
+  userAnalyticsExportLimiter,
+} from '../middleware/userAnalytics.validation';
 import { conditionalRateLimit } from '../middleware/smartRateLimiter';
-import rateLimit from 'express-rate-limit';
+import { rateLimit } from 'express-rate-limit';
 
 const router = Router();
 
 /**
- * Rate limiter for analytics endpoints
+ * Rate limiter for anonymous callers
  * 100 requests per minute per IP
  */
 const analyticsRateLimiter = rateLimit({
@@ -52,11 +67,10 @@ const analyticsRateLimiter = rateLimit({
 router.use(authenticateToken);
 
 /**
- * Apply conditional rate limiter only to unauthenticated users
- * Note: Since all analytics routes require authentication, this is mostly a safety measure
- * Authenticated users will not be rate-limited
+ * Limit requests per user (120 per minute). Must stay after authenticateToken,
+ * which provides the user. Exports have a stricter limit on top.
  */
-router.use(conditionalRateLimit(analyticsRateLimiter));
+router.use(conditionalRateLimit(analyticsRateLimiter, userAnalyticsLimiter));
 
 /**
  * GET /api/analytics/link/:linkId
@@ -245,6 +259,61 @@ router.get(
 router.get('/user', getUserAnalyticsController);
 
 /**
+ * GET /api/analytics/user/{timeline,referrers,devices,geographic,performance}
+ * The same data as /link/:linkId/..., over all links the user owns
+ *
+ * Query params:
+ * - startDate, endDate: ISO date strings (default: the last 30 days, max: 730 days)
+ * - period (timeline only): 'hour' | 'day' | 'week' | 'month' (default: 'day').
+ *   Maximum range: 7, 365, 730 and 1825 days. 'hour' defaults to the last 7 days.
+ */
+router.get(
+  '/user/timeline',
+  validateUserTimelineQuery,
+  getUserTimelineController
+);
+router.get(
+  '/user/referrers',
+  validateUserRangeQuery,
+  getUserReferrersController
+);
+router.get(
+  '/user/devices',
+  validateUserRangeQuery,
+  getUserDevicesController
+);
+router.get(
+  '/user/geographic',
+  validateUserRangeQuery,
+  getUserGeographicController
+);
+router.get(
+  '/user/performance',
+  validateUserRangeQuery,
+  getUserPerformanceController
+);
+
+/**
+ * GET /api/analytics/user/export/{csv,json}
+ * Download the clicks on all links the user owns, newest first, at most 50,000.
+ * X-Export-Truncated tells whether there were more.
+ *
+ * Query params: startDate, endDate (as above)
+ */
+router.get(
+  '/user/export/csv',
+  userAnalyticsExportLimiter,
+  validateUserRangeQuery,
+  exportUserAnalyticsCSVController
+);
+router.get(
+  '/user/export/json',
+  userAnalyticsExportLimiter,
+  validateUserRangeQuery,
+  exportUserAnalyticsJSONController
+);
+
+/**
  * GET /api/analytics/compare
  * Compare performance of multiple links side-by-side
  *
@@ -289,6 +358,7 @@ router.get('/compare', validateCompareLinksQuery, compareLinksController);
  */
 router.get(
   '/link/:linkId/export/csv',
+  userAnalyticsExportLimiter,
   validateLinkIdParam,
   validateDateRangeQuery,
   exportAnalyticsCSVController
@@ -306,6 +376,7 @@ router.get(
  */
 router.get(
   '/link/:linkId/export/json',
+  userAnalyticsExportLimiter,
   validateLinkIdParam,
   validateDateRangeQuery,
   exportAnalyticsJSONController

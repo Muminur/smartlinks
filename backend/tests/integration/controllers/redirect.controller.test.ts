@@ -267,7 +267,7 @@ describe('Redirect Controller Integration Tests', () => {
 
       const response = await request(app)
         .get(`/${slug}`)
-        .expect(200);
+        .expect(401);
 
       expect(response.body.success).toBe(false);
       expect(response.body.requiresPassword).toBe(true);
@@ -316,7 +316,7 @@ describe('Redirect Controller Integration Tests', () => {
 
       const response = await request(app)
         .get(`/${slug}?pwd=${password}`)
-        .expect(301);
+        .expect(302);
 
       expect(response.headers.location).toBe(originalUrl);
     });
@@ -585,15 +585,31 @@ describe('Redirect Controller Integration Tests', () => {
   });
 
   describe('Redirect Statistics Endpoint', () => {
-    it('should return redirect statistics', async () => {
-      const response = await request(app)
-        .get('/api/redirect/stats')
-        .expect(200);
+    it('should return redirect statistics to admins only', async () => {
+      const { user, tokens } = await authService.register({
+        email: `redirect_stats_${uniqueId()}@example.com`,
+        password: 'Test@123Password',
+        name: 'Redirect Stats User',
+      });
+      const asUser = { Authorization: `Bearer ${tokens.accessToken}` };
 
-      expect(response.body.success).toBe(true);
-      expect(response.body.data).toBeDefined();
-      expect(response.body.data.cache).toBeDefined();
-      expect(response.body.data.uptime).toBeGreaterThan(0);
+      try {
+        await request(app).get('/api/redirect/stats').expect(401);
+        await request(app).get('/api/redirect/stats').set(asUser).expect(403);
+
+        await User.updateOne({ _id: user._id }, { role: 'admin' });
+        const response = await request(app)
+          .get('/api/redirect/stats')
+          .set(asUser)
+          .expect(200);
+
+        expect(response.body.success).toBe(true);
+        expect(response.body.data).toBeDefined();
+        expect(response.body.data.cache).toBeDefined();
+        expect(response.body.data.uptime).toBeGreaterThan(0);
+      } finally {
+        await User.deleteOne({ _id: user._id });
+      }
     });
   });
 });

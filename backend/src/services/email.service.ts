@@ -1,7 +1,21 @@
 import nodemailer, { Transporter } from 'nodemailer';
 import { config } from '../config/env';
 import { logger } from '../utils/logger';
-import { IUserDocument } from '../models/user.model';
+import { IUserDocument, maskEmail } from '../models/user.model';
+
+interface MailOptions {
+  from: string;
+  to: string;
+  subject: string;
+  html: string;
+  text: string;
+}
+
+/** Codes only: the messages of SMTP errors quote addresses and account names */
+const describeSmtpError = (error: unknown): string => {
+  const { code, responseCode } = (error ?? {}) as { code?: unknown; responseCode?: unknown };
+  return [code, responseCode].filter(Boolean).join(' ') || 'unknown error';
+};
 
 class EmailService {
   private transporter: Transporter | null = null;
@@ -25,8 +39,7 @@ class EmailService {
       // Verify connection configuration
       this.verifyConnection();
     } else {
-      logger.warn('Email service is DISABLED. Email notifications will be logged but not sent.');
-      logger.info('To enable email service, set ENABLE_EMAIL=true in your .env file');
+      logger.warn('Email service is DISABLED: no e-mails are sent. Set ENABLE_EMAIL=true to enable it.');
     }
   }
 
@@ -39,8 +52,9 @@ class EmailService {
       await this.transporter.verify();
       logger.info('Email service is ready to send messages');
     } catch (error) {
-      logger.error('Email service configuration error:', error);
-      logger.warn('Email service will continue in mock mode. Emails will be logged but not sent.');
+      logger.error(
+        `Could not connect to the SMTP server (${describeSmtpError(error)}). E-mails are disabled until restart.`
+      );
       // Don't throw error - allow app to continue
       this.emailEnabled = false;
       this.transporter = null;
@@ -51,17 +65,37 @@ class EmailService {
     return this.emailEnabled && this.transporter !== null;
   }
 
-  private logEmailToConsole(mailOptions: { from: string; to: string; subject: string; text: string }): void {
-    logger.info('='.repeat(80));
-    logger.info('EMAIL MOCK MODE - Email not sent (ENABLE_EMAIL is disabled)');
-    logger.info('='.repeat(80));
-    logger.info(`From: ${mailOptions.from}`);
-    logger.info(`To: ${mailOptions.to}`);
-    logger.info(`Subject: ${mailOptions.subject}`);
-    logger.info('-'.repeat(80));
-    logger.info('Plain Text Content:');
-    logger.info(mailOptions.text);
-    logger.info('='.repeat(80));
+  /**
+   * Send an e-mail and log the outcome, once. Returns whether the caller may carry on as
+   * if it was sent. Log lines never hold the content: links in it give access to the account.
+   *
+   * @param actionUrl - Link that completes a flow. Printed in development only, where
+   *   there is usually no SMTP server.
+   */
+  private async deliver(template: string, mail: MailOptions, actionUrl?: string): Promise<boolean> {
+    const description = `E-mail "${template}" to ${maskEmail(mail.to)}`;
+    let isHandled = true;
+
+    if (this.isEmailEnabled()) {
+      try {
+        await this.transporter!.sendMail(mail);
+        logger.info(`${description} sent`);
+        return true;
+      } catch (error) {
+        logger.error(`${description} could not be sent (${describeSmtpError(error)})`);
+        isHandled = false;
+      }
+    } else {
+      logger.info(`${description} not sent: e-mail disabled`);
+    }
+
+    if (config.NODE_ENV === 'development') {
+      if (actionUrl) {
+        logger.warn(`DEVELOPMENT ONLY - link of the "${template}" e-mail: ${actionUrl}`);
+      }
+      return true;
+    }
+    return isHandled;
   }
 
   async sendVerificationEmail(user: IUserDocument, token: string): Promise<void> {
@@ -115,25 +149,8 @@ class EmailService {
       `,
     };
 
-    try {
-      if (this.isEmailEnabled()) {
-        await this.transporter!.sendMail(mailOptions);
-        logger.info(`Verification email sent to ${user.email}`);
-      } else {
-        // Mock mode - log email to console instead of sending
-        this.logEmailToConsole(mailOptions);
-        logger.info(`Verification email logged for ${user.email} (not sent - email service disabled)`);
-      }
-    } catch (error) {
-      logger.error(`Error sending verification email to ${user.email}:`, error);
-      // In development, log error but don't crash the app
-      if (config.NODE_ENV === 'development') {
-        logger.warn('Email sending failed in development mode. Continuing...');
-        this.logEmailToConsole(mailOptions);
-      } else {
-        // In production, throw error
-        throw new Error('Failed to send verification email');
-      }
+    if (!(await this.deliver('verification', mailOptions, verificationUrl))) {
+      throw new Error('Failed to send verification email');
     }
   }
 
@@ -188,25 +205,8 @@ class EmailService {
       `,
     };
 
-    try {
-      if (this.isEmailEnabled()) {
-        await this.transporter!.sendMail(mailOptions);
-        logger.info(`Password reset email sent to ${user.email}`);
-      } else {
-        // Mock mode - log email to console instead of sending
-        this.logEmailToConsole(mailOptions);
-        logger.info(`Password reset email logged for ${user.email} (not sent - email service disabled)`);
-      }
-    } catch (error) {
-      logger.error(`Error sending password reset email to ${user.email}:`, error);
-      // In development, log error but don't crash the app
-      if (config.NODE_ENV === 'development') {
-        logger.warn('Email sending failed in development mode. Continuing...');
-        this.logEmailToConsole(mailOptions);
-      } else {
-        // In production, throw error
-        throw new Error('Failed to send password reset email');
-      }
+    if (!(await this.deliver('password-reset', mailOptions, resetUrl))) {
+      throw new Error('Failed to send password reset email');
     }
   }
 
@@ -272,20 +272,7 @@ class EmailService {
       `,
     };
 
-    try {
-      if (this.isEmailEnabled()) {
-        await this.transporter!.sendMail(mailOptions);
-        logger.info(`Welcome email sent to ${user.email}`);
-      } else {
-        // Mock mode - log email to console instead of sending
-        this.logEmailToConsole(mailOptions);
-        logger.info(`Welcome email logged for ${user.email} (not sent - email service disabled)`);
-      }
-    } catch (error) {
-      logger.error(`Error sending welcome email to ${user.email}:`, error);
-      // Don't throw error for welcome email - it's not critical
-      logger.warn('Welcome email failed but continuing (non-critical)');
-    }
+    await this.deliver('welcome', mailOptions);
   }
 
   async sendPasswordChangedEmail(user: IUserDocument): Promise<void> {
@@ -335,20 +322,7 @@ class EmailService {
       `,
     };
 
-    try {
-      if (this.isEmailEnabled()) {
-        await this.transporter!.sendMail(mailOptions);
-        logger.info(`Password changed notification sent to ${user.email}`);
-      } else {
-        // Mock mode - log email to console instead of sending
-        this.logEmailToConsole(mailOptions);
-        logger.info(`Password changed notification logged for ${user.email} (not sent - email service disabled)`);
-      }
-    } catch (error) {
-      logger.error(`Error sending password changed email to ${user.email}:`, error);
-      // Don't throw error - it's not critical
-      logger.warn('Password changed notification failed but continuing (non-critical)');
-    }
+    await this.deliver('password-changed', mailOptions);
   }
 
   async sendSubscriptionUpgradeEmail(user: IUserDocument, plan: { name: string; price: number }): Promise<void> {
@@ -383,16 +357,7 @@ class EmailService {
       text: `Welcome to ${plan.name}!\n\nHello ${user.name},\n\nYour subscription has been upgraded. Visit ${dashboardUrl} to view your subscription details.`,
     };
 
-    try {
-      if (this.isEmailEnabled()) {
-        await this.transporter!.sendMail(mailOptions);
-        logger.info(`Upgrade email sent to ${user.email}`);
-      } else {
-        this.logEmailToConsole(mailOptions);
-      }
-    } catch (error) {
-      logger.error(`Error sending upgrade email to ${user.email}:`, error);
-    }
+    await this.deliver('subscription-upgrade', mailOptions);
   }
 
   async sendSubscriptionDowngradeEmail(user: IUserDocument, targetTier: string, effectiveDate: Date): Promise<void> {
@@ -413,15 +378,7 @@ class EmailService {
       text: `Your plan change to ${targetTier} has been scheduled for ${effectiveDate.toDateString()}.`,
     };
 
-    try {
-      if (this.isEmailEnabled()) {
-        await this.transporter!.sendMail(mailOptions);
-      } else {
-        this.logEmailToConsole(mailOptions);
-      }
-    } catch (error) {
-      logger.error(`Error sending downgrade email to ${user.email}:`, error);
-    }
+    await this.deliver('subscription-downgrade', mailOptions);
   }
 
   async sendSubscriptionCancelledEmail(user: IUserDocument, accessUntil: Date): Promise<void> {
@@ -442,15 +399,7 @@ class EmailService {
       text: `Your subscription has been cancelled. Access until ${accessUntil.toDateString()}.`,
     };
 
-    try {
-      if (this.isEmailEnabled()) {
-        await this.transporter!.sendMail(mailOptions);
-      } else {
-        this.logEmailToConsole(mailOptions);
-      }
-    } catch (error) {
-      logger.error(`Error sending cancellation email to ${user.email}:`, error);
-    }
+    await this.deliver('subscription-cancelled', mailOptions);
   }
 
   async sendTrialStartedEmail(user: IUserDocument, plan: { name: string }, trialEndDate: Date): Promise<void> {
@@ -470,15 +419,7 @@ class EmailService {
       text: `Your 14-day trial of ${plan.name} has started! Enjoy until ${trialEndDate.toDateString()}.`,
     };
 
-    try {
-      if (this.isEmailEnabled()) {
-        await this.transporter!.sendMail(mailOptions);
-      } else {
-        this.logEmailToConsole(mailOptions);
-      }
-    } catch (error) {
-      logger.error(`Error sending trial started email to ${user.email}:`, error);
-    }
+    await this.deliver('trial-started', mailOptions);
   }
 
   async sendTrialEndingEmail(user: IUserDocument): Promise<void> {
@@ -498,15 +439,7 @@ class EmailService {
       text: 'Your trial is ending in 3 days. Upgrade now to keep access to all premium features!',
     };
 
-    try {
-      if (this.isEmailEnabled()) {
-        await this.transporter!.sendMail(mailOptions);
-      } else {
-        this.logEmailToConsole(mailOptions);
-      }
-    } catch (error) {
-      logger.error(`Error sending trial ending email to ${user.email}:`, error);
-    }
+    await this.deliver('trial-ending', mailOptions);
   }
 
   async sendPaymentFailedEmail(user: IUserDocument, reason: string, retryDate: Date): Promise<void> {
@@ -527,15 +460,7 @@ class EmailService {
       text: `Payment failed: ${reason}. Please update your payment method. Retry on ${retryDate.toDateString()}.`,
     };
 
-    try {
-      if (this.isEmailEnabled()) {
-        await this.transporter!.sendMail(mailOptions);
-      } else {
-        this.logEmailToConsole(mailOptions);
-      }
-    } catch (error) {
-      logger.error(`Error sending payment failed email to ${user.email}:`, error);
-    }
+    await this.deliver('payment-failed', mailOptions);
   }
 
   async sendQuotaWarningEmail(
@@ -566,15 +491,7 @@ class EmailService {
       text: `Your usage is ${levelText} your plan limits. Links: ${usage.links.used}/${usage.links.limit}, Clicks: ${usage.clicks.used}/${usage.clicks.limit}.`,
     };
 
-    try {
-      if (this.isEmailEnabled()) {
-        await this.transporter!.sendMail(mailOptions);
-      } else {
-        this.logEmailToConsole(mailOptions);
-      }
-    } catch (error) {
-      logger.error(`Error sending quota warning email to ${user.email}:`, error);
-    }
+    await this.deliver('quota-warning', mailOptions);
   }
 
   async sendRenewalReminderEmail(user: IUserDocument): Promise<void> {
@@ -594,15 +511,7 @@ class EmailService {
       text: 'Your subscription expires in 7 days. Renew now to keep access to all your premium features.',
     };
 
-    try {
-      if (this.isEmailEnabled()) {
-        await this.transporter!.sendMail(mailOptions);
-      } else {
-        this.logEmailToConsole(mailOptions);
-      }
-    } catch (error) {
-      logger.error(`Error sending renewal reminder email to ${user.email}:`, error);
-    }
+    await this.deliver('renewal-reminder', mailOptions);
   }
 }
 

@@ -1,3 +1,4 @@
+import { inspect } from 'util';
 import { IUserDocument } from '../../../src/models/user.model';
 
 // Mock nodemailer BEFORE importing the service
@@ -113,10 +114,8 @@ describe('EmailService', () => {
 
       await expect(emailService.sendVerificationEmail(mockUser, token)).resolves.not.toThrow();
 
-      expect(logger.error).toHaveBeenCalled();
-      expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('Email sending failed in development mode')
-      );
+      expect(logger.error).toHaveBeenCalledTimes(1);
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('DEVELOPMENT ONLY'));
     });
 
     it('should log email to console when email is disabled', async () => {
@@ -129,8 +128,8 @@ describe('EmailService', () => {
       await emailService.sendVerificationEmail(mockUser, token);
 
       expect(mockTransporter.sendMail).not.toHaveBeenCalled();
-      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('EMAIL MOCK MODE'));
-      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('not sent'));
+      expect(logger.info).toHaveBeenCalledTimes(1);
+      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('not sent: e-mail disabled'));
 
       // Restore
       (emailService as any).transporter = mockTransporter;
@@ -225,10 +224,8 @@ describe('EmailService', () => {
 
       await expect(emailService.sendWelcomeEmail(mockUser)).resolves.not.toThrow();
 
-      expect(logger.error).toHaveBeenCalled();
-      expect(logger.warn).toHaveBeenCalledWith(
-        expect.stringContaining('Welcome email failed but continuing')
-      );
+      expect(logger.error).toHaveBeenCalledTimes(1);
+      expect(logger.warn).not.toHaveBeenCalled();
     });
   });
 
@@ -258,7 +255,8 @@ describe('EmailService', () => {
 
       await expect(emailService.sendPasswordChangedEmail(mockUser)).resolves.not.toThrow();
 
-      expect(logger.warn).toHaveBeenCalled();
+      expect(logger.error).toHaveBeenCalledTimes(1);
+      expect(logger.warn).not.toHaveBeenCalled();
     });
   });
 
@@ -512,8 +510,8 @@ describe('EmailService', () => {
       await emailService.sendVerificationEmail(mockUser, token);
 
       expect(mockTransporter.sendMail).not.toHaveBeenCalled();
-      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('EMAIL MOCK MODE'));
-      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('not sent'));
+      expect(logger.info).toHaveBeenCalledTimes(1);
+      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('not sent: e-mail disabled'));
 
       // Restore for other tests
       (emailService as any).transporter = mockTransporter;
@@ -530,11 +528,126 @@ describe('EmailService', () => {
       await emailService.sendWelcomeEmail(mockUser);
 
       expect(mockTransporter.sendMail).not.toHaveBeenCalled();
-      expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('EMAIL MOCK MODE'));
+      expect(logger.info).toHaveBeenCalledTimes(3);
 
       // Restore
       (emailService as any).transporter = mockTransporter;
       (emailService as any).emailEnabled = true;
+    });
+  });
+
+  describe('what is logged', () => {
+    const TOKEN = 'super-secret-token-value';
+    const PLAN = { name: 'Pro Plan', price: 9.99 };
+    const DATE = new Date('2026-01-01');
+    const USAGE = { links: { used: 1, limit: 2 }, clicks: { used: 3, limit: 4 } };
+    const templates: Array<[string, () => Promise<void>]> = [
+      ['verification', () => emailService.sendVerificationEmail(mockUser, TOKEN)],
+      ['password-reset', () => emailService.sendPasswordResetEmail(mockUser, TOKEN)],
+      ['welcome', () => emailService.sendWelcomeEmail(mockUser)],
+      ['password-changed', () => emailService.sendPasswordChangedEmail(mockUser)],
+      ['subscription-upgrade', () => emailService.sendSubscriptionUpgradeEmail(mockUser, PLAN)],
+      ['subscription-downgrade', () => emailService.sendSubscriptionDowngradeEmail(mockUser, 'Free', DATE)],
+      ['subscription-cancelled', () => emailService.sendSubscriptionCancelledEmail(mockUser, DATE)],
+      ['trial-started', () => emailService.sendTrialStartedEmail(mockUser, PLAN, DATE)],
+      ['trial-ending', () => emailService.sendTrialEndingEmail(mockUser)],
+      ['payment-failed', () => emailService.sendPaymentFailedEmail(mockUser, 'Card 4242 expired', DATE)],
+      ['quota-warning', () => emailService.sendQuotaWarningEmail(mockUser, 'warning', USAGE)],
+      ['renewal-reminder', () => emailService.sendRenewalReminderEmail(mockUser)],
+    ];
+    const withLink = templates.slice(0, 2);
+    const LEVELS = ['error', 'warn', 'info', 'debug'] as const;
+    const logged = () =>
+      LEVELS.flatMap((level) =>
+        (logger[level] as unknown as jest.Mock).mock.calls.map((args) => ({
+          level,
+          args,
+          text: inspect(args, { depth: 10 }),
+        }))
+      );
+    const setEnabled = (isEnabled: boolean) => {
+      (emailService as any).transporter = isEnabled ? mockTransporter : null;
+      (emailService as any).emailEnabled = isEnabled;
+    };
+
+    beforeEach(() => {
+      mockUser.email = 'jane.doe@example.com';
+      setEnabled(false);
+    });
+    afterEach(() => setEnabled(true));
+
+    describe.each(['production', 'test', 'staging'])('with e-mail disabled in %s', (environment) => {
+      it.each(templates)('is one line without content for %s', async (template, send) => {
+        (config as any).NODE_ENV = environment;
+        await send();
+
+        expect(logged()).toHaveLength(1);
+        const [{ level, args, text }] = logged();
+        expect(level).toBe('info');
+        expect(args).toHaveLength(1);
+        expect(args[0]).toContain(template);
+        expect(args[0]).toContain('not sent: e-mail disabled');
+        expect(args[0]).toContain('@example.com');
+        expect(text).not.toMatch(/super-secret|jane\.doe|http|Test User|4242|Subject/i);
+      });
+    });
+
+    it.each(withLink)('includes the marked action link in development for %s', async (_template, send) => {
+      (config as any).NODE_ENV = 'development';
+      await send();
+
+      const links = logged().filter(({ text }) => text.includes(TOKEN));
+      expect(links).toHaveLength(1);
+      expect(links[0].args[0]).toMatch(/DEVELOPMENT ONLY.*http:\/\/localhost:3000\/\S+super-secret-token-value$/);
+      expect(logged().map(({ text }) => text).join()).not.toContain('jane.doe');
+    });
+
+    it.each(templates)('is one error with the provider code when sending fails for %s', async (template, send) => {
+      setEnabled(true);
+      (config as any).NODE_ENV = 'production';
+      mockTransporter.sendMail.mockRejectedValueOnce(
+        Object.assign(new Error('550 <jane.doe@example.com> rejected'), {
+          code: 'EENVELOPE',
+          responseCode: 550,
+          response: '550 <jane.doe@example.com> rejected',
+          mail: { text: TOKEN },
+        })
+      );
+      const outcome = await send().catch((error: Error) => error);
+
+      expect(logged()).toHaveLength(1);
+      const [{ level, args, text }] = logged();
+      expect(level).toBe('error');
+      expect(args[0]).toContain(template);
+      expect(args[0]).toContain('EENVELOPE 550');
+      expect(text).not.toMatch(/super-secret|jane\.doe|http|rejected/);
+      // Whatever reaches a caller says nothing about the recipient or the provider
+      expect(inspect(outcome, { depth: 10 })).not.toMatch(/super-secret|jane|EENVELOPE|550/);
+    });
+
+    it.each(templates)('masks the recipient when %s is sent', async (_template, send) => {
+      setEnabled(true);
+      (config as any).NODE_ENV = 'production';
+      await send();
+
+      expect(mockTransporter.sendMail).toHaveBeenCalledWith(
+        expect.objectContaining({ to: 'jane.doe@example.com' })
+      );
+      expect(logged()).toHaveLength(1);
+      expect(logged()[0].text).not.toMatch(/super-secret|jane\.doe/);
+    });
+
+    it('is one error without credentials when the SMTP server cannot be reached', async () => {
+      setEnabled(true);
+      mockTransporter.verify.mockRejectedValueOnce(
+        Object.assign(new Error('Invalid login: test@example.com'), { code: 'EAUTH', responseCode: 535 })
+      );
+      await (emailService as any).verifyConnection();
+
+      expect(logged()).toHaveLength(1);
+      expect(logged()[0].level).toBe('error');
+      expect(logged()[0].text).toContain('EAUTH 535');
+      expect(logged()[0].text).not.toContain('test@example.com');
     });
   });
 });

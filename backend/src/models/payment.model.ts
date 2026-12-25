@@ -220,12 +220,8 @@ const PaymentSchema = new Schema<IPaymentDocument, IPaymentModel>(
   }
 );
 
-// Indexes
+// Indexes (single-field ones are defined with the fields)
 PaymentSchema.index({ userId: 1, createdAt: -1 });
-PaymentSchema.index({ transactionId: 1 }, { unique: true });
-PaymentSchema.index({ status: 1 });
-PaymentSchema.index({ planId: 1 });
-PaymentSchema.index({ subscriptionId: 1 });
 PaymentSchema.index({ createdAt: -1 });
 
 // Method to mark payment as completed

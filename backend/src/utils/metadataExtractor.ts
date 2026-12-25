@@ -1,6 +1,7 @@
 import axios from 'axios';
 import * as cheerio from 'cheerio';
 import { logger } from './logger';
+import { assertHtmlResponse, assertSafeUrl, failureReason, safeRequestConfig, urlForLog } from './safeHttp';
 
 /**
  * Metadata interface for extracted URL information
@@ -18,9 +19,9 @@ export interface UrlMetadata {
  */
 const EXTRACTOR_CONFIG = {
   timeout: 5000, // 5 seconds timeout
-  maxRedirects: 5,
+  maxRedirects: 3,
   maxContentLength: 5 * 1024 * 1024, // 5MB max
-  userAgent: 'Mozilla/5.0 (compatible; TinyURLBot/1.0; +https://tinyurl.com)',
+  userAgent: 'Mozilla/5.0 (compatible; SmartLinksBot/1.0)',
 };
 
 /**
@@ -31,28 +32,24 @@ const EXTRACTOR_CONFIG = {
  */
 export async function extractUrlMetadata(url: string): Promise<UrlMetadata> {
   try {
-    logger.debug(`Extracting metadata from: ${url}`);
-
-    // Validate URL format
-    let parsedUrl: URL;
-    try {
-      parsedUrl = new URL(url);
-    } catch {
-      logger.warn(`Invalid URL for metadata extraction: ${url}`);
-      return {};
-    }
+    // Validate the URL; the address it resolves to is checked on connection
+    const parsedUrl = assertSafeUrl(url);
 
     // Fetch the URL content
     const response = await axios.get(url, {
       timeout: EXTRACTOR_CONFIG.timeout,
-      maxRedirects: EXTRACTOR_CONFIG.maxRedirects,
-      maxContentLength: EXTRACTOR_CONFIG.maxContentLength,
       headers: {
         'User-Agent': EXTRACTOR_CONFIG.userAgent,
         Accept: 'text/html,application/xhtml+xml',
       },
       validateStatus: (status) => status < 400, // Accept redirects and success
+      ...safeRequestConfig({
+        totalTimeoutMs: EXTRACTOR_CONFIG.timeout,
+        maxResponseBytes: EXTRACTOR_CONFIG.maxContentLength,
+        maxRedirects: EXTRACTOR_CONFIG.maxRedirects,
+      }),
     });
+    assertHtmlResponse(response.headers);
 
     // Parse HTML content
     const html = response.data;
@@ -108,25 +105,11 @@ export async function extractUrlMetadata(url: string): Promise<UrlMetadata> {
       metadata.favicon = resolveUrl(parsedUrl, metadata.favicon);
     }
 
-    logger.debug(`Metadata extracted successfully for: ${url}`, metadata);
+    logger.debug(`Metadata extracted for: ${urlForLog(url)}`);
     return metadata;
   } catch (error) {
     // Handle errors gracefully - metadata extraction is not critical
-    if (axios.isAxiosError(error)) {
-      if (error.code === 'ECONNABORTED') {
-        logger.warn(`Timeout while extracting metadata from: ${url}`);
-      } else if (error.response) {
-        logger.warn(
-          `HTTP ${error.response.status} while extracting metadata from: ${url}`
-        );
-      } else if (error.request) {
-        logger.warn(`Network error while extracting metadata from: ${url}`);
-      } else {
-        logger.warn(`Error extracting metadata from: ${url}`, error.message);
-      }
-    } else {
-      logger.warn(`Unexpected error extracting metadata from: ${url}`, error);
-    }
+    logger.info(`Preview fetch failed: ${urlForLog(url)} reason=${failureReason(error)}`);
 
     // Return empty metadata on error
     return {};
@@ -157,7 +140,7 @@ export async function extractUrlMetadataWithCache(
     if (redisClient && redisClient.isReady) {
       const cached = await redisClient.get(key);
       if (cached && typeof cached === 'string') {
-        logger.debug(`Metadata cache hit for: ${url}`);
+        logger.debug(`Metadata cache hit for: ${urlForLog(url)}`);
         return JSON.parse(cached) as UrlMetadata;
       }
     }
@@ -168,13 +151,15 @@ export async function extractUrlMetadataWithCache(
     // Cache the result if Redis is available
     if (redisClient && redisClient.isReady && Object.keys(metadata).length > 0) {
       await redisClient.setEx(key, cacheDuration, JSON.stringify(metadata));
-      logger.debug(`Metadata cached for: ${url}`);
+      logger.debug(`Metadata cached for: ${urlForLog(url)}`);
     }
 
     return metadata;
   } catch (error) {
     // If cache fails, fall back to direct extraction
-    logger.warn('Cache error, falling back to direct extraction:', error);
+    // Only the kind of error: its message may quote the cached content
+    const kind = error instanceof Error ? error.name : 'unknown error';
+    logger.warn(`Metadata cache unavailable, fetching directly: ${kind}`);
     return extractUrlMetadata(url);
   }
 }
@@ -262,47 +247,21 @@ export async function batchExtractMetadata(
 }
 
 /**
- * Validate if a URL is safe to fetch
- * Prevents SSRF and other security issues
+ * Quick check of whether a URL is worth fetching, without DNS.
+ *
+ * This is a pre-filter, not the protection: extractUrlMetadata checks the URL
+ * and the address it resolves to on every request. IPv6 literals are left to
+ * that check, so true is returned for them here.
  *
  * @param url - URL to validate
- * @returns boolean - True if URL is safe to fetch
+ * @returns boolean - False if the URL is certain to be refused
  */
 export function isSafeUrl(url: string): boolean {
   try {
-    const parsedUrl = new URL(url);
-
-    // Only allow HTTP and HTTPS
-    if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
-      return false;
+    if (new URL(url).hostname.startsWith('[')) {
+      return /^https?:/i.test(url.trim());
     }
-
-    // Block localhost and private IP ranges
-    const hostname = parsedUrl.hostname.toLowerCase();
-
-    // Block localhost
-    if (
-      hostname === 'localhost' ||
-      hostname === '127.0.0.1' ||
-      hostname === '::1'
-    ) {
-      return false;
-    }
-
-    // Block private IP ranges (basic check)
-    if (
-      hostname.startsWith('10.') ||
-      hostname.startsWith('192.168.') ||
-      /^172\.(1[6-9]|2[0-9]|3[01])\./.test(hostname)
-    ) {
-      return false;
-    }
-
-    // Block link-local addresses
-    if (hostname.startsWith('169.254.')) {
-      return false;
-    }
-
+    assertSafeUrl(url);
     return true;
   } catch {
     return false;

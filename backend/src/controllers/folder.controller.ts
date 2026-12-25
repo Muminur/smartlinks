@@ -2,10 +2,31 @@ import { Request, Response, NextFunction } from 'express';
 import Folder from '../models/folder.model';
 import Link from '../models/link.model';
 import { ApiResponse } from '../types';
-import { logger } from '../utils/logger';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { NotFoundError, ValidationError } from '../utils/errorHandler';
+import { CacheService } from '../services/cache.service';
+import { getRequiredParam } from '../utils/requestParams';
 import mongoose from 'mongoose';
+
+const isId = (value: unknown): value is string =>
+  typeof value === 'string' && mongoose.isValidObjectId(value);
+
+const assertFolderId = (id: unknown, message = 'Invalid folder ID'): void => {
+  if (!isId(id)) {
+    throw new ValidationError(message);
+  }
+};
+
+const assertFolderName = (name: unknown): void => {
+  if (name !== undefined && typeof name !== 'string') {
+    throw new ValidationError('Folder name must be a string');
+  }
+};
+
+const MAX_LINKS_PER_PAGE = 100;
+
+/** One or more field names, each optionally prefixed with '-' */
+const SORT_PATTERN = /^-?[A-Za-z_]\w*( -?[A-Za-z_]\w*)*$/;
 
 /**
  * Create a new folder
@@ -19,7 +40,7 @@ export const createFolderController = async (
   try {
     const authReq = req as AuthRequest;
     const userId = authReq.user?.id;
-    const { name, description, color, icon, parentId } = req.body;
+    const { name, description, color, icon, parentId } = req.body ?? {};
 
     if (!userId) {
       const response: ApiResponse = {
@@ -30,6 +51,8 @@ export const createFolderController = async (
       return;
     }
 
+    assertFolderName(name);
+
     // Check if folder with same name already exists for user
     const existingFolder = await Folder.findOne({ userId, name });
     if (existingFolder) {
@@ -38,6 +61,7 @@ export const createFolderController = async (
 
     // Validate parentId if provided
     if (parentId) {
+      assertFolderId(parentId, 'Invalid parent folder ID');
       const parentFolder = await Folder.findOne({ _id: parentId, userId });
       if (!parentFolder) {
         throw new NotFoundError('Parent folder not found');
@@ -63,7 +87,6 @@ export const createFolderController = async (
 
     res.status(201).json(response);
   } catch (error) {
-    logger.error('Create folder controller error:', error);
     next(error);
   }
 };
@@ -118,7 +141,6 @@ export const getFoldersController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get folders controller error:', error);
     next(error);
   }
 };
@@ -135,7 +157,7 @@ export const getFolderController = async (
   try {
     const authReq = req as AuthRequest;
     const userId = authReq.user?.id;
-    const { id } = req.params;
+    const id = getRequiredParam(req, 'id');
 
     if (!userId) {
       const response: ApiResponse = {
@@ -145,6 +167,8 @@ export const getFolderController = async (
       res.status(401).json(response);
       return;
     }
+
+    assertFolderId(id);
 
     const folder = await Folder.findOne({ _id: id, userId });
     if (!folder) {
@@ -166,7 +190,6 @@ export const getFolderController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get folder controller error:', error);
     next(error);
   }
 };
@@ -183,8 +206,8 @@ export const updateFolderController = async (
   try {
     const authReq = req as AuthRequest;
     const userId = authReq.user?.id;
-    const { id } = req.params;
-    const { name, description, color, icon, parentId, isArchived } = req.body;
+    const id = getRequiredParam(req, 'id');
+    const { name, description, color, icon, parentId, isArchived } = req.body ?? {};
 
     if (!userId) {
       const response: ApiResponse = {
@@ -195,10 +218,14 @@ export const updateFolderController = async (
       return;
     }
 
+    assertFolderId(id);
+
     const folder = await Folder.findOne({ _id: id, userId });
     if (!folder) {
       throw new NotFoundError('Folder not found');
     }
+
+    assertFolderName(name);
 
     // Check for duplicate name if name is being changed
     if (name && name !== folder.name) {
@@ -213,6 +240,7 @@ export const updateFolderController = async (
       if (parentId === id) {
         throw new ValidationError('A folder cannot be its own parent');
       }
+      assertFolderId(parentId, 'Invalid parent folder ID');
       const parentFolder = await Folder.findOne({ _id: parentId, userId });
       if (!parentFolder) {
         throw new NotFoundError('Parent folder not found');
@@ -237,7 +265,6 @@ export const updateFolderController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Update folder controller error:', error);
     next(error);
   }
 };
@@ -254,7 +281,7 @@ export const deleteFolderController = async (
   try {
     const authReq = req as AuthRequest;
     const userId = authReq.user?.id;
-    const { id } = req.params;
+    const id = getRequiredParam(req, 'id');
     const { moveLinksTo } = req.query; // Optional: move links to another folder
 
     if (!userId) {
@@ -266,6 +293,8 @@ export const deleteFolderController = async (
       return;
     }
 
+    assertFolderId(id);
+
     const folder = await Folder.findOne({ _id: id, userId });
     if (!folder) {
       throw new NotFoundError('Folder not found');
@@ -273,6 +302,7 @@ export const deleteFolderController = async (
 
     // Handle links in this folder
     if (moveLinksTo) {
+      assertFolderId(moveLinksTo, 'Invalid target folder ID');
       // Move links to another folder
       const targetFolder = await Folder.findOne({ _id: moveLinksTo, userId });
       if (!targetFolder) {
@@ -283,6 +313,7 @@ export const deleteFolderController = async (
       // Remove folder assignment from links (move to uncategorized)
       await Link.updateMany({ folderId: id }, { folderId: null });
     }
+    await CacheService.invalidateUserLinksCache(userId);
 
     // Move child folders to parent or root
     await Folder.updateMany(
@@ -299,7 +330,6 @@ export const deleteFolderController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Delete folder controller error:', error);
     next(error);
   }
 };
@@ -316,7 +346,7 @@ export const getFolderLinksController = async (
   try {
     const authReq = req as AuthRequest;
     const userId = authReq.user?.id;
-    const { id } = req.params;
+    const id = getRequiredParam(req, 'id');
     const { page = '1', limit = '20', sort = '-createdAt' } = req.query;
 
     if (!userId) {
@@ -328,17 +358,26 @@ export const getFolderLinksController = async (
       return;
     }
 
+    assertFolderId(id);
+
     const folder = await Folder.findOne({ _id: id, userId });
     if (!folder) {
       throw new NotFoundError('Folder not found');
     }
 
     const pageNum = parseInt(page as string, 10);
-    const limitNum = parseInt(limit as string, 10);
+    const limitNum = Math.min(parseInt(limit as string, 10), MAX_LINKS_PER_PAGE);
+    if (!(pageNum >= 1) || !(limitNum >= 1)) {
+      throw new ValidationError('page and limit must be positive numbers');
+    }
+    if (typeof sort !== 'string' || !SORT_PATTERN.test(sort)) {
+      throw new ValidationError('Invalid sort parameter');
+    }
     const skip = (pageNum - 1) * limitNum;
 
     const links = await Link.find({ folderId: id, userId })
-      .sort(sort as string)
+      .select('+password') // Serialised as isPasswordProtected only
+      .sort(sort)
       .skip(skip)
       .limit(limitNum);
 
@@ -359,7 +398,6 @@ export const getFolderLinksController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get folder links controller error:', error);
     next(error);
   }
 };
@@ -376,8 +414,8 @@ export const moveLinksToFolderController = async (
   try {
     const authReq = req as AuthRequest;
     const userId = authReq.user?.id;
-    const { id } = req.params;
-    const { linkIds } = req.body;
+    const id = getRequiredParam(req, 'id');
+    const { linkIds } = req.body ?? {};
 
     if (!userId) {
       const response: ApiResponse = {
@@ -388,9 +426,14 @@ export const moveLinksToFolderController = async (
       return;
     }
 
+    if (!Array.isArray(linkIds) || !linkIds.every(isId)) {
+      throw new ValidationError('linkIds must be an array of link IDs');
+    }
+
     // Validate folder (id can be 'null' or 'uncategorized' to remove from folder)
     let folderId: mongoose.Types.ObjectId | null = null;
     if (id !== 'null' && id !== 'uncategorized') {
+      assertFolderId(id);
       const folder = await Folder.findOne({ _id: id, userId });
       if (!folder) {
         throw new NotFoundError('Folder not found');
@@ -403,6 +446,7 @@ export const moveLinksToFolderController = async (
       { _id: { $in: linkIds }, userId },
       { folderId }
     );
+    await CacheService.invalidateUserLinksCache(userId);
 
     const response: ApiResponse = {
       success: true,
@@ -412,7 +456,6 @@ export const moveLinksToFolderController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Move links to folder controller error:', error);
     next(error);
   }
 };

@@ -16,6 +16,7 @@ import batchRoutes from './batch.routes';
 import vitalsRoutes from './vitals.routes';
 import qrRoutes from './qr.routes';
 import domainRoutes from './domain.routes';
+import ticketRoutes from './ticket.routes';
 
 const router = Router();
 
@@ -69,6 +70,9 @@ router.use('/qr', qrRoutes);
 
 // Domain management routes
 router.use('/domains', domainRoutes);
+
+// Support ticket routes
+router.use('/tickets', ticketRoutes);
 
 // Future routes will be added here
 // router.use('/users', userRoutes);

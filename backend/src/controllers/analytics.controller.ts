@@ -1,9 +1,9 @@
 import { Request, Response, NextFunction } from 'express';
 import { analyticsService } from '../services/analytics.service';
 import { ApiResponse } from '../types';
-import { logger } from '../utils/logger';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { ValidationError } from '../utils/errorHandler';
+import { getRequiredParam } from '../utils/requestParams';
 
 /**
  * Get all analytics events for a specific link with pagination
@@ -36,7 +36,7 @@ export const getAnalyticsByLinkController = async (
       return;
     }
 
-    const { linkId } = req.params;
+    const linkId = getRequiredParam(req, 'linkId');
     const { startDate, endDate, page = 1, limit = 100 } = req.query;
 
     // Parse dates
@@ -73,7 +73,6 @@ export const getAnalyticsByLinkController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get analytics by link controller error:', error);
     next(error);
   }
 };
@@ -118,7 +117,7 @@ export const getAnalyticsSummaryController = async (
       return;
     }
 
-    const { linkId } = req.params;
+    const linkId = getRequiredParam(req, 'linkId');
     const { startDate, endDate } = req.query;
 
     // Parse dates
@@ -150,7 +149,6 @@ export const getAnalyticsSummaryController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get analytics summary controller error:', error);
     next(error);
   }
 };
@@ -190,7 +188,7 @@ export const getGeographicAnalyticsController = async (
       return;
     }
 
-    const { linkId } = req.params;
+    const linkId = getRequiredParam(req, 'linkId');
     const { startDate, endDate } = req.query;
 
     // Parse dates
@@ -222,7 +220,6 @@ export const getGeographicAnalyticsController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get geographic analytics controller error:', error);
     next(error);
   }
 };
@@ -264,7 +261,7 @@ export const getDeviceAnalyticsController = async (
       return;
     }
 
-    const { linkId } = req.params;
+    const linkId = getRequiredParam(req, 'linkId');
     const { startDate, endDate } = req.query;
 
     // Parse dates
@@ -296,7 +293,6 @@ export const getDeviceAnalyticsController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get device analytics controller error:', error);
     next(error);
   }
 };
@@ -335,7 +331,7 @@ export const getReferrerAnalyticsController = async (
       return;
     }
 
-    const { linkId } = req.params;
+    const linkId = getRequiredParam(req, 'linkId');
     const { startDate, endDate } = req.query;
 
     // Parse dates
@@ -367,7 +363,6 @@ export const getReferrerAnalyticsController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get referrer analytics controller error:', error);
     next(error);
   }
 };
@@ -406,7 +401,7 @@ export const getTimeBasedAnalyticsController = async (
       return;
     }
 
-    const { linkId } = req.params;
+    const linkId = getRequiredParam(req, 'linkId');
     const { period = 'day', startDate, endDate } = req.query;
 
     // Validate period
@@ -459,7 +454,6 @@ export const getTimeBasedAnalyticsController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get time-based analytics controller error:', error);
     next(error);
   }
 };
@@ -508,7 +502,6 @@ export const getUserAnalyticsController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get user analytics controller error:', error);
     next(error);
   }
 };
@@ -605,7 +598,6 @@ export const compareLinksController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Compare links controller error:', error);
     next(error);
   }
 };
@@ -641,7 +633,7 @@ export const exportAnalyticsCSVController = async (
       return;
     }
 
-    const { linkId } = req.params;
+    const linkId = getRequiredParam(req, 'linkId');
     const { startDate, endDate } = req.query;
 
     // Parse dates
@@ -665,7 +657,6 @@ export const exportAnalyticsCSVController = async (
     // Export to CSV
     await analyticsService.exportAnalyticsCSV(linkId, userId, res, start, end);
   } catch (error) {
-    logger.error('Export analytics CSV controller error:', error);
     next(error);
   }
 };
@@ -701,7 +692,7 @@ export const exportAnalyticsJSONController = async (
       return;
     }
 
-    const { linkId } = req.params;
+    const linkId = getRequiredParam(req, 'linkId');
     const { startDate, endDate } = req.query;
 
     // Parse dates
@@ -725,7 +716,6 @@ export const exportAnalyticsJSONController = async (
     // Export to JSON
     await analyticsService.exportAnalyticsJSON(linkId, userId, res, start, end);
   } catch (error) {
-    logger.error('Export analytics JSON controller error:', error);
     next(error);
   }
 };
@@ -791,7 +781,6 @@ export const getTrendingLinksController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get trending links controller error:', error);
     next(error);
   }
 };
@@ -827,7 +816,7 @@ export const getPerformanceMetricsController = async (
       return;
     }
 
-    const { linkId } = req.params;
+    const linkId = getRequiredParam(req, 'linkId');
 
     // Get performance metrics
     const metrics = await analyticsService.getPerformanceMetrics(linkId, userId);
@@ -840,7 +829,6 @@ export const getPerformanceMetricsController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get performance metrics controller error:', error);
     next(error);
   }
 };
@@ -921,7 +909,6 @@ export const generateCustomReportController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Generate custom report controller error:', error);
     next(error);
   }
 };
@@ -965,7 +952,6 @@ export const getAnalyticsAlertsController = async (
 
     res.status(200).json(response);
   } catch (error) {
-    logger.error('Get analytics alerts controller error:', error);
     next(error);
   }
 };

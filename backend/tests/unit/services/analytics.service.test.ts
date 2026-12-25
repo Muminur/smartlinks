@@ -3,7 +3,7 @@ import Analytics from '../../../src/models/analytics.model';
 import Link from '../../../src/models/link.model';
 import * as analyticsService from '../../../src/services/analytics.service';
 import { CacheService } from '../../../src/services/cache.service';
-import { NotFoundError, ValidationError } from '../../../src/utils/errorHandler';
+import { NotFoundError, ForbiddenError } from '../../../src/utils/errorHandler';
 
 // Create mock Redis client that will be accessible in the module
 const mockRedisClient: any = {
@@ -157,7 +157,7 @@ describe('AnalyticsService', () => {
       ).rejects.toThrow(NotFoundError);
     });
 
-    it('should throw ValidationError if user does not own the link', async () => {
+    it('should throw ForbiddenError if user does not own the link', async () => {
       const differentUserId = new Types.ObjectId().toString();
 
       (Link.findById as jest.Mock).mockReturnValue({
@@ -171,7 +171,7 @@ describe('AnalyticsService', () => {
 
       await expect(
         analyticsService.getAnalyticsByLink(mockLinkId, mockUserId)
-      ).rejects.toThrow(ValidationError);
+      ).rejects.toThrow(ForbiddenError);
     });
   });
 

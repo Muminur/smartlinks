@@ -1,9 +1,10 @@
+import { randomInt } from 'crypto';
 import axios from 'axios';
-import jwt from 'jsonwebtoken';
 import User, { IUserDocument } from '../models/user.model';
 import { config } from '../config/env';
+import { authService } from './auth.service';
 import { logger } from '../utils/logger';
-import { UnauthorizedError } from '../utils/errorHandler';
+import { AccountBannedError, UnauthorizedError } from '../utils/errorHandler';
 
 interface OAuthProfile {
   id: string;
@@ -48,16 +49,23 @@ interface GitHubEmail {
   verified: boolean;
 }
 
-interface TokenPayload {
-  id: string;
-  email: string;
-  role: string;
-}
-
 interface AuthTokens {
   accessToken: string;
   refreshToken: string;
 }
+
+/**
+ * An Axios error carries the whole request, including the client secret and the
+ * authorization code. Keep only the message, so that they cannot end up in a log.
+ */
+const withoutRequestDetails = (error: unknown): unknown =>
+  axios.isAxiosError(error) ? new Error(`OAuth provider request failed: ${error.message}`) : error;
+
+const emailNotVerified = (message: string): UnauthorizedError => {
+  const error = new UnauthorizedError(message);
+  error.code = 'EMAIL_NOT_VERIFIED';
+  return error;
+};
 
 class OAuthService {
   /**
@@ -91,43 +99,9 @@ class OAuthService {
   }
 
   /**
-   * Generate JWT access token
-   */
-  private generateAccessToken(payload: TokenPayload): string {
-    return jwt.sign(payload, config.JWT_SECRET, {
-      expiresIn: '15m',
-    });
-  }
-
-  /**
-   * Generate JWT refresh token
-   */
-  private generateRefreshToken(payload: TokenPayload): string {
-    return jwt.sign(payload, config.JWT_REFRESH_SECRET, {
-      expiresIn: '7d',
-    });
-  }
-
-  /**
-   * Generate both access and refresh tokens
-   */
-  private generateTokens(user: IUserDocument): AuthTokens {
-    const payload: TokenPayload = {
-      id: String(user._id),
-      email: user.email,
-      role: user.role,
-    };
-
-    return {
-      accessToken: this.generateAccessToken(payload),
-      refreshToken: this.generateRefreshToken(payload),
-    };
-  }
-
-  /**
    * Get Google OAuth URL for authorization
    */
-  getGoogleAuthUrl(): string {
+  getGoogleAuthUrl(state?: string): string {
     const params = new URLSearchParams({
       client_id: this.googleClientId,
       redirect_uri: this.googleCallbackUrl,
@@ -135,6 +109,7 @@ class OAuthService {
       scope: 'openid email profile',
       access_type: 'offline',
       prompt: 'consent',
+      ...(state && { state }),
     });
 
     return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
@@ -143,11 +118,12 @@ class OAuthService {
   /**
    * Get GitHub OAuth URL for authorization
    */
-  getGitHubAuthUrl(): string {
+  getGitHubAuthUrl(state?: string): string {
     const params = new URLSearchParams({
       client_id: this.githubClientId,
       redirect_uri: this.githubCallbackUrl,
       scope: 'user:email read:user',
+      ...(state && { state }),
     });
 
     return `https://github.com/login/oauth/authorize?${params.toString()}`;
@@ -186,7 +162,7 @@ class OAuthService {
       const googleUser = userResponse.data;
 
       if (!googleUser.email || !googleUser.verified_email) {
-        throw new UnauthorizedError('Google account email is not verified');
+        throw emailNotVerified('Google account email is not verified');
       }
 
       const profile: OAuthProfile = {
@@ -199,8 +175,7 @@ class OAuthService {
 
       return this.findOrCreateUser(profile);
     } catch (error) {
-      logger.error('Google OAuth callback error:', error);
-      throw error;
+      throw withoutRequestDetails(error);
     }
   }
 
@@ -238,24 +213,14 @@ class OAuthService {
 
       const githubUser = userResponse.data;
 
-      // Get user email if not provided
-      let email = githubUser.email;
-      if (!email) {
-        const emailResponse = await axios.get<GitHubEmail[]>(
-          'https://api.github.com/user/emails',
-          {
-            headers: { Authorization: `Bearer ${access_token}` },
-          }
-        );
-
-        const primaryEmail = emailResponse.data.find(e => e.primary && e.verified);
-        if (primaryEmail) {
-          email = primaryEmail.email;
-        }
-      }
+      // The address on the profile says nothing about being verified
+      const emailResponse = await axios.get<GitHubEmail[]>('https://api.github.com/user/emails', {
+        headers: { Authorization: `Bearer ${access_token}` },
+      });
+      const email = emailResponse.data.find((e) => e.primary && e.verified)?.email;
 
       if (!email) {
-        throw new UnauthorizedError('GitHub account does not have a verified email');
+        throw emailNotVerified('GitHub account does not have a verified email');
       }
 
       const profile: OAuthProfile = {
@@ -268,8 +233,7 @@ class OAuthService {
 
       return this.findOrCreateUser(profile);
     } catch (error) {
-      logger.error('GitHub OAuth callback error:', error);
-      throw error;
+      throw withoutRequestDetails(error);
     }
   }
 
@@ -277,52 +241,54 @@ class OAuthService {
    * Find existing user or create new one from OAuth profile
    */
   private async findOrCreateUser(profile: OAuthProfile): Promise<{ user: IUserDocument; tokens: AuthTokens }> {
-    try {
-      // Check if user already exists by email
-      let user = await User.findOne({ email: profile.email });
+    // Check if user already exists by email
+    let user = await User.findOne({ email: profile.email });
 
-      if (user) {
-        // Update avatar if not set
-        if (!user.avatar && profile.avatar) {
-          user.avatar = profile.avatar;
-        }
-
-        // Mark email as verified for OAuth users
-        if (!user.emailVerified) {
-          user.emailVerified = true;
-        }
-
-        user.lastLogin = new Date();
-        await user.save();
-      } else {
-        // Create new user
-        user = new User({
-          email: profile.email,
-          name: profile.name,
-          avatar: profile.avatar,
-          password: this.generateRandomPassword(),
-          emailVerified: true, // OAuth users are automatically verified
-          lastLogin: new Date(),
-        });
-
-        await user.save();
-        logger.info(`New OAuth user registered: ${user.email} via ${profile.provider}`);
+    if (user) {
+      if (user.isBanned) {
+        throw new AccountBannedError();
       }
 
-      // Generate tokens
-      const tokens = this.generateTokens(user);
+      // Update avatar if not set
+      if (!user.avatar && profile.avatar) {
+        user.avatar = profile.avatar;
+      }
 
-      // Store refresh token
-      user.refreshToken = tokens.refreshToken;
+      // Whoever registered this address never proved it was theirs, and may have
+      // done so to keep a password for the real owner's account. Shut them out.
+      const wasUnverified = !user.emailVerified;
+      if (wasUnverified) {
+        user.password = this.generateRandomPassword();
+        user.emailVerified = true;
+        user.sessions = [];
+      }
+
+      user.lastLogin = new Date();
       await user.save();
+      if (wasUnverified) {
+        // Already saved; this also covers cached lookups and live sockets
+        await authService.revokeAllSessions(String(user._id));
+      }
+    } else {
+      // Create new user
+      user = new User({
+        email: profile.email,
+        name: profile.name,
+        avatar: profile.avatar,
+        password: this.generateRandomPassword(),
+        emailVerified: true, // OAuth users are automatically verified
+        lastLogin: new Date(),
+      });
 
-      logger.info(`User logged in via ${profile.provider}: ${user.email}`);
-
-      return { user, tokens };
-    } catch (error) {
-      logger.error('Find or create OAuth user error:', error);
-      throw error;
+      await user.save();
+      logger.info(`New OAuth user registered: ${user._id} via ${profile.provider}`);
     }
+
+    const tokens = await authService.startSession(user);
+
+    logger.info(`User logged in via ${profile.provider}: ${user._id}`);
+
+    return { user, tokens };
   }
 
   /**
@@ -332,7 +298,7 @@ class OAuthService {
     const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*';
     let password = '';
     for (let i = 0; i < 32; i++) {
-      password += chars.charAt(Math.floor(Math.random() * chars.length));
+      password += chars.charAt(randomInt(chars.length));
     }
     return password;
   }

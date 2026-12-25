@@ -1,6 +1,7 @@
 import request from 'supertest';
 import app from '../../../src/app';
 import User from '../../../src/models/user.model';
+import { emailService } from '../../../src/services/email.service';
 import { config } from '../../../src/config/env';
 import jwt from 'jsonwebtoken';
 
@@ -469,6 +470,8 @@ describe('Auth Controller Integration Tests', () => {
   describe('GET /api/auth/verify-email/:token', () => {
     async function createUserAndGetToken() {
       const testUserEmail = `verify_${uniqueId()}@example.com`;
+      // The database only holds a hash: the token itself is in the email
+      const sendEmail = jest.spyOn(emailService, 'sendVerificationEmail').mockResolvedValue(undefined);
       const registerResponse = await request(app)
         .post('/api/auth/register')
         .send({
@@ -478,20 +481,9 @@ describe('Auth Controller Integration Tests', () => {
         });
 
       expect(registerResponse.status).toBe(201);
+      expect(sendEmail).toHaveBeenCalledTimes(1);
 
-      // Get verification token from database with retry logic
-      let user = null;
-      for (let i = 0; i < 20; i++) {
-        user = await User.findOne({ email: testUserEmail }).select('+emailVerificationToken +emailVerificationExpires');
-        if (user?.emailVerificationToken) break;
-        await new Promise(resolve => setTimeout(resolve, 100));
-      }
-
-      if (!user || !user.emailVerificationToken) {
-        throw new Error(`No verification token found after retries for user: ${testUserEmail}`);
-      }
-
-      return { email: testUserEmail, token: user.emailVerificationToken };
+      return { email: testUserEmail, token: sendEmail.mock.calls[0][1] };
     }
 
     it('should verify email with valid token', async () => {

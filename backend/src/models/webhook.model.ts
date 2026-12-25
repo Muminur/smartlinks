@@ -1,5 +1,9 @@
 import mongoose, { Schema, Document, Model, Types } from 'mongoose';
 import crypto from 'crypto';
+import { assertSafeUrl } from '../utils/safeHttp';
+
+/** Longest part of a receiver's response kept in the delivery log */
+export const MAX_RESPONSE_EXCERPT = 500;
 
 // Webhook event types
 export type WebhookEventType =
@@ -84,8 +88,8 @@ const WebhookSchema = new Schema<IWebhookDocument, IWebhookModel>(
       validate: {
         validator: function (url: string) {
           try {
-            new URL(url);
-            return url.startsWith('https://') || url.startsWith('http://');
+            assertSafeUrl(url);
+            return true;
           } catch {
             return false;
           }
@@ -155,13 +159,19 @@ const WebhookSchema = new Schema<IWebhookDocument, IWebhookModel>(
 WebhookSchema.index({ userId: 1, events: 1 });
 WebhookSchema.index({ userId: 1, isActive: 1 });
 
-// Pre-save to generate secret if not set
-WebhookSchema.pre('save', function (next) {
+// Generate the secret of a new webhook. This has to happen before validation,
+// which runs ahead of 'save' hooks and requires the secret to be present.
+WebhookSchema.pre('validate', function (next) {
   const webhook = this as IWebhookDocument;
-  if (!webhook.secret) {
+  if (webhook.isNew && !webhook.secret) {
     webhook.secret = crypto.randomBytes(32).toString('hex');
   }
   next();
+});
+
+// Mongoose skips validators on updates unless asked to run them
+WebhookSchema.pre('findOneAndUpdate', function () {
+  this.setOptions({ runValidators: true });
 });
 
 // Method to generate HMAC signature
@@ -184,7 +194,7 @@ WebhookSchema.methods.incrementFailure = async function (): Promise<IWebhookDocu
     webhook.isActive = false;
   }
 
-  return await webhook.save();
+  return await webhook.save({ validateModifiedOnly: true });
 };
 
 // Method to reset failures after success
@@ -192,7 +202,7 @@ WebhookSchema.methods.resetFailures = async function (): Promise<IWebhookDocumen
   const webhook = this as IWebhookDocument;
   webhook.failureCount = 0;
   webhook.lastSuccessAt = new Date();
-  return await webhook.save();
+  return await webhook.save({ validateModifiedOnly: true });
 };
 
 // Static method to find active webhooks by event
@@ -229,7 +239,7 @@ const WebhookDeliverySchema = new Schema<IWebhookDeliveryDocument, IWebhookDeliv
     },
     responseBody: {
       type: String,
-      maxlength: 10000, // Limit response body size
+      maxlength: MAX_RESPONSE_EXCERPT,
     },
     duration: {
       type: Number, // in milliseconds

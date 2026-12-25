@@ -1,131 +1,160 @@
 import mongoose from 'mongoose';
 import { logger } from '../utils/logger';
 
-export const connectDB = async (): Promise<void> => {
-  try {
-    const mongoURI = process.env.MONGODB_URI;
+const SLOW_CHECKOUT_MS = 2000;
+const POOL_WARNING_INTERVAL_MS = 30000;
 
-    if (!mongoURI) {
-      throw new Error('MONGODB_URI environment variable is required. Please set it in your .env file.');
-    }
+let eventHandlersRegistered = false;
+let disconnecting = false;
 
-    // Dynamic pool size based on environment
-    const poolSize = parseInt(process.env.MONGODB_POOL_SIZE || '10', 10);
-    const isProduction = process.env.NODE_ENV === 'production';
-    const defaultPoolSize = isProduction ? 50 : 10;
-    const maxPoolSize = poolSize || defaultPoolSize;
+const readPositiveInt = (key: string, defaultValue: number): number => {
+  const value = parseInt(process.env[key] ?? '', 10);
+  return value > 0 ? value : defaultValue;
+};
 
-    // Configure connection options for remote MongoDB server
-    const connectionOptions = {
-      serverSelectionTimeoutMS: parseInt(process.env.MONGODB_SERVER_SELECTION_TIMEOUT || '30000', 10),
-      socketTimeoutMS: parseInt(process.env.MONGODB_SOCKET_TIMEOUT || '45000', 10),
-      connectTimeoutMS: 30000, // 30 seconds connection timeout
-      maxPoolSize: maxPoolSize, // Dynamic pool size (10 dev, 50+ prod)
-      minPoolSize: isProduction ? 5 : 2,
-      retryWrites: true,
-      retryReads: true,
-      directConnection: true, // Important for remote servers with single node
-    };
+/**
+ * Host part of a MongoDB URI, for log messages. Never contains credentials:
+ * everything up to the last "@" is dropped, even when the password holds
+ * characters that should have been percent-encoded.
+ */
+const describeHost = (uri: string): string => {
+  const withoutScheme = uri.replace(/^[a-z0-9+.-]+:\/\//i, '');
+  const withoutCredentials = withoutScheme.slice(withoutScheme.lastIndexOf('@') + 1);
+  return withoutCredentials.split(/[/?]/)[0] || '(no host in MONGODB_URI)';
+};
 
-    logger.info(`MongoDB connection pool configured: maxPoolSize=${maxPoolSize}, minPoolSize=${connectionOptions.minPoolSize}`);
+/** Only the message is used: driver error objects can carry the connection string. */
+const describeError = (error: unknown, uri: string): string => {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.split(uri).join('<MONGODB_URI>');
+};
 
-    // Attempt connection with retry logic
-    let retries = 5;
-    let lastError: unknown;
-
-    while (retries > 0) {
-      try {
-        await mongoose.connect(mongoURI, connectionOptions);
-        logger.info(`MongoDB Connected: ${mongoose.connection.host}`);
-        break;
-      } catch (err) {
-        lastError = err;
-        retries--;
-        if (retries > 0) {
-          const delay = (6 - retries) * 2000; // Exponential backoff: 2s, 4s, 6s, 8s, 10s
-          logger.warn(`MongoDB connection failed. Retrying in ${delay / 1000}s... (${retries} retries left)`);
-          await new Promise((resolve) => setTimeout(resolve, delay));
-        }
-      }
-    }
-
-    if (retries === 0) {
-      throw lastError;
-    }
-
-    // Connection event handlers
-    mongoose.connection.on('error', (err) => {
-      logger.error('MongoDB connection error:', err);
-    });
-
-    mongoose.connection.on('disconnected', () => {
-      logger.warn('MongoDB disconnected. Attempting to reconnect...');
-    });
-
-    mongoose.connection.on('reconnected', () => {
-      logger.info('MongoDB reconnected successfully');
-    });
-
-    mongoose.connection.on('connected', () => {
-      logger.info('MongoDB connection established');
-    });
-
-    // Connection pool monitoring
-    mongoose.connection.on('close', () => {
-      logger.warn('MongoDB connection pool closed');
-    });
-
-    // Monitor connection pool exhaustion
-    setInterval(() => {
-      try {
-        // Access MongoDB driver client (type assertion needed for internal API)
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const client = (mongoose.connection as any).client;
-        const poolStats = client?.topology;
-
-        if (poolStats) {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          const serverDescription = Array.from((poolStats as any).s?.servers?.values() || [])[0];
-          if (serverDescription) {
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            const pool = (serverDescription as any).s?.pool;
-            if (pool) {
-              const availableConnections = pool.availableConnectionCount || 0;
-              const totalConnections = pool.totalConnectionCount || 0;
-              const waitQueueSize = pool.waitQueueSize || 0;
-
-              if (availableConnections === 0 && totalConnections >= maxPoolSize) {
-                logger.warn(
-                  `MongoDB connection pool exhausted! Total: ${totalConnections}, Available: ${availableConnections}, Queue: ${waitQueueSize}`
-                );
-              }
-
-              if (waitQueueSize > 10) {
-                logger.warn(
-                  `MongoDB connection pool under pressure - ${waitQueueSize} requests waiting. Consider increasing MONGODB_POOL_SIZE.`
-                );
-              }
-            }
-          }
-        }
-      } catch (error) {
-        // Silently ignore pool monitoring errors (internal API may change)
-        logger.debug('Pool monitoring error (non-critical):', error);
-      }
-    }, 30000); // Check every 30 seconds
-
-  } catch (error) {
-    logger.error('Error connecting to MongoDB after all retries:', error);
-    process.exit(1);
+/** Problems that another attempt cannot fix: bad credentials or a malformed URI. */
+const isPermanentFailure = (error: unknown): boolean => {
+  if (!(error instanceof Error)) {
+    return false;
   }
+  return (
+    /authentication failed|bad auth/i.test(error.message) ||
+    ['MongoParseError', 'MongoInvalidArgumentError', 'TypeError', 'URIError'].includes(error.name)
+  );
+};
+
+const registerEventHandlers = (): void => {
+  if (eventHandlersRegistered) {
+    return;
+  }
+  eventHandlersRegistered = true;
+
+  mongoose.connection.on('error', (err: Error) => {
+    logger.error(`MongoDB connection error: ${err.message}`);
+  });
+
+  mongoose.connection.on('disconnected', () => {
+    if (!disconnecting) {
+      logger.warn('MongoDB disconnected. Attempting to reconnect...');
+    }
+  });
+
+  mongoose.connection.on('reconnected', () => {
+    logger.info('MongoDB reconnected successfully');
+  });
+};
+
+/**
+ * Warn when operations have to wait long for a pooled connection. Driven by the
+ * driver's own pool events, so there is no timer to clean up; the listener
+ * belongs to the client and disappears with it.
+ */
+const monitorConnectionPool = (maxPoolSize: number): void => {
+  let lastWarningAt = 0;
+
+  mongoose.connection.getClient().on('connectionCheckedOut', ({ durationMS }) => {
+    const now = Date.now();
+    if (durationMS >= SLOW_CHECKOUT_MS && now - lastWarningAt >= POOL_WARNING_INTERVAL_MS) {
+      lastWarningAt = now;
+      logger.warn(
+        `MongoDB connection pool under pressure: an operation waited ${Math.round(durationMS)} ms ` +
+          `for one of ${maxPoolSize} connections. Consider increasing MONGODB_POOL_SIZE.`
+      );
+    }
+  });
+};
+
+/**
+ * Connect to MongoDB, retrying a few times.
+ * Rejects with an actionable, credential-free message when it cannot; the
+ * caller decides whether that ends the process.
+ */
+export const connectDB = async (): Promise<void> => {
+  const mongoURI = process.env.MONGODB_URI;
+
+  if (!mongoURI) {
+    throw new Error(
+      'MONGODB_URI is not set. Copy backend/.env.example to backend/.env and set it.'
+    );
+  }
+
+  const isProduction = process.env.NODE_ENV === 'production';
+  const maxPoolSize = readPositiveInt('MONGODB_POOL_SIZE', isProduction ? 50 : 10);
+  const serverSelectionTimeoutMS = readPositiveInt(
+    'MONGODB_SERVER_SELECTION_TIMEOUT',
+    isProduction ? 30000 : 5000
+  );
+  const directConnection = process.env.MONGODB_DIRECT_CONNECTION?.toLowerCase();
+
+  const connectionOptions: mongoose.ConnectOptions = {
+    serverSelectionTimeoutMS,
+    socketTimeoutMS: readPositiveInt('MONGODB_SOCKET_TIMEOUT', 45000),
+    connectTimeoutMS: 30000,
+    maxPoolSize,
+    minPoolSize: Math.min(isProduction ? 5 : 2, maxPoolSize),
+    retryWrites: true,
+    retryReads: true,
+    // Left to the URI and the driver unless overridden: forcing it breaks
+    // mongodb+srv:// (Atlas) and replica-set URIs.
+    ...(directConnection === 'true' || directConnection === 'false'
+      ? { directConnection: directConnection === 'true' }
+      : {}),
+  };
+
+  const host = describeHost(mongoURI);
+  const maxAttempts = isProduction ? 5 : 2;
+
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await mongoose.connect(mongoURI, connectionOptions);
+      break;
+    } catch (error) {
+      const reason = describeError(error, mongoURI);
+
+      if (attempt >= maxAttempts || isPermanentFailure(error)) {
+        // Release whatever the failed attempt left open
+        await mongoose.disconnect().catch(() => undefined);
+        throw new Error(
+          `Could not connect to MongoDB at ${host} (${attempt} attempt(s)): ${reason}\n` +
+            'Check that MongoDB is running and reachable, and that MONGODB_URI in backend/.env is correct. ' +
+            'No MongoDB installed? Run "npm run dev:memory".'
+        );
+      }
+
+      const delay = attempt * 2000;
+      logger.warn(
+        `MongoDB connection to ${host} failed: ${reason}. ` +
+          `Retrying in ${delay / 1000}s (attempt ${attempt} of ${maxAttempts})...`
+      );
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+
+  disconnecting = false;
+  registerEventHandlers();
+  monitorConnectionPool(maxPoolSize);
+  logger.info(`MongoDB connected: ${host} (maxPoolSize=${maxPoolSize})`);
 };
 
 export const disconnectDB = async (): Promise<void> => {
-  try {
-    await mongoose.connection.close();
-    logger.info('MongoDB disconnected');
-  } catch (error) {
-    logger.error('Error disconnecting from MongoDB:', error);
-    process.exit(1);
-  }
+  disconnecting = true;
+  await mongoose.disconnect();
+  logger.info('MongoDB disconnected');
 };

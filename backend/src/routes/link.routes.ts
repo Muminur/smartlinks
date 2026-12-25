@@ -18,6 +18,7 @@ import { authenticateToken } from '../middleware/auth.middleware';
 import { validateRequest, validateQuery, validateParams } from '../middleware/validateRequest';
 import {
   shortenUrlSchema,
+  previewUrlSchema,
   getLinksSchema,
   updateLinkSchema,
   bulkDeleteSchema,
@@ -152,6 +153,7 @@ router.delete(
 router.post(
   '/preview',
   authenticateToken,
+  validateRequest(previewUrlSchema),
   getUrlPreviewController
 );
 

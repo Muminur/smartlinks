@@ -1,12 +1,13 @@
+import axios from 'axios';
 import request from 'supertest';
 import mongoose from 'mongoose';
 import app from '../../../src/app';
 import User from '../../../src/models/user.model';
 import Link from '../../../src/models/link.model';
 
-// Skipping due to integration issues with auth middleware mocking
-describe.skip('Link Controller Integration Tests', () => {
-  const uniqueId = () => `${Date.now()}_${Math.random().toString(36).substring(7)}`;
+describe('Link Controller Integration Tests', () => {
+  // Letters and digits only: custom slugs do not allow underscores
+  const uniqueId = () => new mongoose.Types.ObjectId().toString();
   let authToken: string;
   let testUser: any;
   let secondUser: any;
@@ -63,6 +64,9 @@ describe.skip('Link Controller Integration Tests', () => {
   });
 
   beforeEach(async () => {
+    // Creating a link fetches its page for a preview; tests must not depend on the network
+    jest.spyOn(axios, 'get').mockRejectedValue(new Error('No network in tests'));
+
     // Clean up links before each test
     if (testUser?._id) {
       await Link.deleteMany({ userId: testUser._id });
@@ -97,7 +101,7 @@ describe.skip('Link Controller Integration Tests', () => {
     });
 
     it('should create a link with custom slug', async () => {
-      const customSlug = `custom_${uniqueId()}`;
+      const customSlug = `custom-${uniqueId()}`;
       const linkData = {
         originalUrl: 'https://www.example.com/custom',
         customSlug: customSlug,
@@ -114,7 +118,7 @@ describe.skip('Link Controller Integration Tests', () => {
     });
 
     it('should reject duplicate custom slug', async () => {
-      const customSlug = `duplicate_${uniqueId()}`;
+      const customSlug = `duplicate-${uniqueId()}`;
       const linkData = {
         originalUrl: 'https://www.example.com/first',
         customSlug: customSlug,

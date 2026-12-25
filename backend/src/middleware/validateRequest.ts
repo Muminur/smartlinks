@@ -12,16 +12,32 @@ interface ValidationSchemas {
 }
 
 /**
+ * Replace req.query with validated values. Express 5 defines `query` as a getter
+ * on the request prototype, so a plain assignment throws; an own property
+ * shadows it for every later handler.
+ */
+export const setValidatedQuery = (req: Request, value: Request['query']): void => {
+  Object.defineProperty(req, 'query', {
+    value,
+    writable: true,
+    configurable: true,
+    enumerable: true,
+  });
+};
+
+/**
  * Combined validation middleware that can validate body, query, and params
  * @param schemas - Object containing schemas for body, query, and/or params
  */
 export const validateRequest = (schemas: Joi.ObjectSchema | ValidationSchemas) => {
   return (req: Request, _res: Response, next: NextFunction): void => {
     const errors: string[] = [];
+    // Express 5 leaves req.body undefined without a body, and Joi accepts undefined
+    const requestBody: unknown = req.body ?? {};
 
     // Handle legacy single schema (body validation)
     if (Joi.isSchema(schemas)) {
-      const { error } = (schemas as Joi.ObjectSchema).validate(req.body, {
+      const { error } = (schemas as Joi.ObjectSchema).validate(requestBody, {
         abortEarly: false,
         stripUnknown: true,
       });
@@ -62,13 +78,13 @@ export const validateRequest = (schemas: Joi.ObjectSchema | ValidationSchemas) =
         errors.push(...error.details.map((detail) => `query: ${detail.message}`));
       } else {
         // Update query with validated/transformed values
-        req.query = value;
+        setValidatedQuery(req, value);
       }
     }
 
     // Validate body
     if (body) {
-      const { error, value } = body.validate(req.body, {
+      const { error, value } = body.validate(requestBody, {
         abortEarly: false,
         stripUnknown: true,
       });

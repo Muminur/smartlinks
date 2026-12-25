@@ -6,8 +6,13 @@ import morgan from 'morgan';
 import cookieParser from 'cookie-parser';
 import { config } from './config/env';
 import { morganStream } from './utils/logger';
-import { errorHandler, notFound } from './middleware/errorMiddleware';
-import { apiLimiter } from './middleware/rateLimiter';
+import { errorHandler, notFound, redactUrl } from './middleware/errorMiddleware';
+import {
+  apiLimiter,
+  parseCorsOrigins,
+  parseTrustProxy,
+  RATE_LIMIT_HEADERS,
+} from './middleware/rateLimiter';
 import { metricsMiddleware } from './middleware/metrics.middleware';
 import { cdnMiddleware } from './middleware/cdn.middleware';
 import routes from './routes';
@@ -27,16 +32,18 @@ app.use(helmet());
 // CORS configuration
 app.use(
   cors({
-    origin: config.CORS_ORIGIN?.split(',') || config.FRONTEND_URL,
+    origin: parseCorsOrigins(config.CORS_ORIGIN || config.FRONTEND_URL),
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
     allowedHeaders: ['Content-Type', 'Authorization'],
+    exposedHeaders: RATE_LIMIT_HEADERS,
   })
 );
 
 // Body parser middleware
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+// The largest valid bodies (batches of 100 IDs) are a few KB; nothing uploads files
+app.use(express.json({ limit: '100kb' }));
+app.use(express.urlencoded({ extended: true, limit: '100kb' }));
 
 // Cookie parser middleware
 app.use(cookieParser());
@@ -61,7 +68,10 @@ app.use(compression({
   },
 }));
 
-// HTTP request logger
+// HTTP request logger. Both formats use these tokens; protected links are opened
+// as /:slug?pwd=<password>, so URLs must not be logged as they are.
+morgan.token('url', (req: Request) => redactUrl(req.originalUrl || req.url));
+morgan.token('referrer', (req) => redactUrl(String(req.headers.referer ?? '-')));
 if (config.NODE_ENV === 'development') {
   app.use(morgan('dev'));
 } else {
@@ -69,7 +79,7 @@ if (config.NODE_ENV === 'development') {
 }
 
 // Trust proxy (required for rate limiting behind reverse proxy)
-app.set('trust proxy', 1);
+app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY));
 
 // Apply rate limiting to API routes only
 app.use('/api/', apiLimiter);

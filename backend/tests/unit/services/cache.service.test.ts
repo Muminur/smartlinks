@@ -282,7 +282,7 @@ describe('CacheService', () => {
       const result = await CacheService.getCachedLink('test-slug');
 
       expect(result).toEqual(linkData);
-      expect(mockRedis.get).toHaveBeenCalledWith('link:slug:test-slug');
+      expect(mockRedis.get).toHaveBeenCalledWith('link:slug:v2:test-slug');
     });
 
     it('should return null for cache miss', async () => {
@@ -320,7 +320,7 @@ describe('CacheService', () => {
       await CacheService.setCachedLink('test-slug', linkData);
 
       expect(mockRedis.setEx).toHaveBeenCalledWith(
-        'link:slug:test-slug',
+        'link:slug:v2:test-slug',
         3600,
         expect.stringContaining('test-slug')
       );
@@ -341,7 +341,7 @@ describe('CacheService', () => {
       await CacheService.setCachedLink('slug', linkData, 7200);
 
       expect(mockRedis.setEx).toHaveBeenCalledWith(
-        'link:slug:slug',
+        'link:slug:v2:slug',
         7200,
         expect.any(String)
       );
@@ -380,7 +380,7 @@ describe('CacheService', () => {
 
       await CacheService.invalidateLinkCache('test-slug');
 
-      expect(mockRedis.del).toHaveBeenCalledWith('link:slug:test-slug');
+      expect(mockRedis.del).toHaveBeenCalledWith('link:slug:v2:test-slug');
       expect(mockRedis.zRem).toHaveBeenCalledWith('hot:links', 'test-slug');
       expect(CacheService.getMetrics().evictions).toBe(1);
     });
@@ -623,7 +623,7 @@ describe('CacheService', () => {
       const updatedData = JSON.parse(mockRedis.setEx.mock.calls[0][2]);
       expect(updatedData.clicks).toBe(11);
       expect(mockRedis.setEx).toHaveBeenCalledWith(
-        'link:slug:test',
+        'link:slug:v2:test',
         1800,
         expect.any(String)
       );

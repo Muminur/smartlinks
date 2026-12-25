@@ -157,7 +157,7 @@ describe('Admin Backup Service', () => {
   });
 
   describe('restoreBackup', () => {
-    it.skip('should restore all collections from a backup', async () => {
+    it('should restore all collections from a backup', async () => {
       // Create test data
       const testUser = await User.create({
         email: 'restore-test@example.com',

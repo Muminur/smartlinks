@@ -1,10 +1,51 @@
-import rateLimit from 'express-rate-limit';
+import { rateLimit, ipKeyGenerator } from 'express-rate-limit';
 import { Request, Response } from 'express';
+import { authService } from '../services/auth.service';
+import { logger } from '../utils/logger';
+import type { AuthRequest } from './auth.middleware';
 
-// General API rate limiter - completely skips authenticated users
+/**
+ * Response headers of the limiters, which a browser hides from another origin
+ * unless CORS exposes them. Retry-After comes with every 429. Limiters with
+ * `standardHeaders` send the RateLimit-* set, the others the X-RateLimit-* one.
+ */
+export const RATE_LIMIT_HEADERS = [
+  'Retry-After',
+  'RateLimit-Policy',
+  'RateLimit-Limit',
+  'RateLimit-Remaining',
+  'RateLimit-Reset',
+  'X-RateLimit-Limit',
+  'X-RateLimit-Remaining',
+  'X-RateLimit-Reset',
+];
+
+/** Requests per window and IP address, for everyone without a valid access token */
+const ANONYMOUS_API_LIMIT = 1000;
+/** Requests per window and user: the dashboard makes many calls */
+const USER_API_LIMIT = 10000;
+
+/** ID from a valid access token. Any other Authorization header proves nothing. */
+const getVerifiedUserId = (req: Request): string | null => {
+  const [scheme, token] = (req.headers.authorization ?? '').split(' ');
+  if (scheme !== 'Bearer' || !token) {
+    return null;
+  }
+  try {
+    return authService.verifyAccessToken(token).id;
+  } catch {
+    return null;
+  }
+};
+
+// General API rate limiter - a large bucket per authenticated user, one per IP for the rest
 export const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 1000, // Very high limit for unauthenticated users (effectively no limit for development)
+  max: (req: Request) => (getVerifiedUserId(req) ? USER_API_LIMIT : ANONYMOUS_API_LIMIT),
+  keyGenerator: (req: Request) => {
+    const userId = getVerifiedUserId(req);
+    return userId ? `user:${userId}` : ipKeyGenerator(req.ip ?? '');
+  },
   message: {
     success: false,
     error: {
@@ -14,19 +55,6 @@ export const apiLimiter = rateLimit({
   },
   standardHeaders: true, // Return rate limit info in the `RateLimit-*` headers
   legacyHeaders: false, // Disable the `X-RateLimit-*` headers
-  // Skip rate limiting completely for authenticated users
-  skip: (req: Request) => {
-    const authHeader = req.headers.authorization;
-    // Skip if Bearer token is present (authenticated user)
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      return true;
-    }
-    // Also skip for auth endpoints (login, register, etc.) - they have their own limiter
-    if (req.path.includes('/auth/')) {
-      return true;
-    }
-    return false;
-  },
   handler: (_req: Request, res: Response): void => {
     res.status(429).json({
       success: false,
@@ -226,3 +254,65 @@ export const noOpLimiter = rateLimit({
   max: 100000, // Extremely high limit that will never be reached
   skip: () => true, // Skip all requests
 });
+
+const tooManyRequests = (code: string, message: string) => (_req: Request, res: Response): void => {
+  res.status(429).json({ success: false, error: { code, message } });
+};
+
+/**
+ * Limits for the endpoints that send an email to an address given by anyone:
+ * one per IP, and one per target so that many IPs cannot flood one mailbox.
+ * They count every request, since these endpoints always report success.
+ */
+export const emailRequestIpLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hour
+  max: 10,
+  handler: tooManyRequests('EMAIL_LIMIT_EXCEEDED', 'Too many email requests, please try again later.'),
+});
+
+/** Must be used after the request body has been validated */
+export const emailRequestTargetLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hour
+  max: 3,
+  keyGenerator: (req: Request) => `email:${String(req.body?.email).trim().toLowerCase()}`,
+  handler: tooManyRequests('EMAIL_LIMIT_EXCEEDED', 'Too many email requests, please try again later.'),
+});
+
+/** Stops guessing of the current password. Must be used after authenticateToken. */
+export const changePasswordLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 5,
+  keyGenerator: (req: Request) => `user:${(req as AuthRequest).user?.id}`,
+  handler: tooManyRequests(
+    'PASSWORD_CHANGE_LIMIT_EXCEEDED',
+    'Too many password change attempts, please try again later.'
+  ),
+});
+
+/**
+ * Value of Express's "trust proxy" setting from TRUST_PROXY: a number of hops,
+ * true/false, or a comma-separated list of proxy addresses and subnets. It must
+ * match the deployment, because the IP-based limits rely on the resulting address.
+ */
+export const parseTrustProxy = (value?: string): number | boolean | string[] => {
+  const setting = value?.trim() ?? '';
+  if (setting === '') return 1;
+  if (/^\d+$/.test(setting)) return Number(setting);
+  if (/^(true|false)$/i.test(setting)) return setting.toLowerCase() === 'true';
+  return setting.split(',').map((entry) => entry.trim()).filter(Boolean);
+};
+
+/**
+ * Allowed origins from a comma-separated list. A wildcard is dropped: it cannot
+ * be combined with credentials, which this API needs for its refresh cookie.
+ */
+export const parseCorsOrigins = (value: string): string[] => {
+  const origins = value
+    .split(',')
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  if (origins.includes('*')) {
+    logger.warn('Ignoring "*" in the CORS origins: list the allowed origins in CORS_ORIGIN');
+  }
+  return origins.filter((origin) => origin !== '*');
+};

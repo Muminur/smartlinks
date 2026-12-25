@@ -52,6 +52,8 @@ describe('WebhookService', () => {
   });
 
   afterEach(() => {
+    // A failed delivery schedules a retry; it must not fire after its test has ended
+    webhookService.clearTimers();
     jest.useRealTimers();
   });
 
