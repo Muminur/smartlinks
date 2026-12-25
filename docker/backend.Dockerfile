@@ -1,5 +1,5 @@
 # Multi-stage build for Express.js Backend
-FROM node:20-alpine AS base
+FROM node:24-alpine AS base
 
 # Install dependencies stage
 FROM base AS deps
@@ -7,7 +7,10 @@ RUN apk add --no-cache libc6-compat
 WORKDIR /app
 
 # Copy package files
-COPY package.json package-lock.json* ./
+COPY package.json package-lock.json ./
+
+# The in-memory MongoDB is a development tool with no Alpine build; skip its download
+ENV MONGOMS_DISABLE_POSTINSTALL=1
 
 # Install dependencies
 RUN npm ci
@@ -43,8 +46,8 @@ ENV NODE_ENV=${NODE_ENV}
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 
-# Build TypeScript if applicable
-RUN if [ -f "tsconfig.json" ]; then npm run build; fi
+# Build TypeScript
+RUN npm run build
 
 # Production stage
 FROM base AS runner
@@ -66,8 +69,8 @@ COPY --from=builder /app/node_modules ./node_modules
 # Copy built files (dist folder created by TypeScript compilation)
 COPY --from=builder /app/dist ./dist
 
-# Create logs directory
-RUN mkdir -p /app/logs && chown -R expressjs:nodejs /app
+# Create the writable directories, which are also volume mount points
+RUN mkdir -p /app/logs /app/uploads /app/backups && chown -R expressjs:nodejs /app
 
 # Switch to non-root user
 USER expressjs
@@ -76,5 +79,5 @@ EXPOSE 5000
 
 ENV PORT=5000
 
-# Start the application
-CMD ["npm", "start"]
+# Start the application (directly, so that it receives SIGTERM for a graceful shutdown)
+CMD ["node", "dist/server.js"]

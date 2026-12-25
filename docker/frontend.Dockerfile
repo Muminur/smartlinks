@@ -1,5 +1,5 @@
 # Multi-stage build for Next.js 16 Frontend
-FROM node:20-alpine AS base
+FROM node:24-alpine AS base
 
 # Install dependencies only when needed
 FROM base AS deps
@@ -7,7 +7,7 @@ RUN apk add --no-cache libc6-compat
 WORKDIR /app
 
 # Copy package files
-COPY package.json package-lock.json* ./
+COPY package.json package-lock.json ./
 
 # Install dependencies
 RUN npm ci
@@ -41,6 +41,15 @@ WORKDIR /app
 ARG NODE_ENV=production
 ENV NODE_ENV=${NODE_ENV}
 ENV NEXT_TELEMETRY_DISABLED=1
+
+# NEXT_PUBLIC_* values are compiled into the bundle, so they must be known here;
+# setting them on the running container has no effect
+ARG NEXT_PUBLIC_API_URL
+ARG NEXT_PUBLIC_APP_URL
+ARG NEXT_PUBLIC_SHORT_URL_BASE
+ARG NEXT_PUBLIC_WS_URL
+ARG NEXT_PUBLIC_GA_ID
+ARG NEXT_PUBLIC_GOOGLE_ADSENSE_CLIENT
 
 # Copy dependencies
 COPY --from=deps /app/node_modules ./node_modules

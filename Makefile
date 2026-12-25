@@ -3,7 +3,10 @@
 # Quick commands for Docker and development
 # ==============================================
 
-.PHONY: help build up down restart logs ps clean test install
+.PHONY: help setup install dev-memory build build-nc up dev down down-v restart logs logs-backend logs-frontend logs-mongodb logs-redis logs-nginx ps stats shell-backend shell-frontend shell-mongodb shell-redis test test-backend test-frontend lint-backend lint-frontend clean prune backup-db restore-db health prod-build prod-up prod-down prod-logs ssl-init ssl-renew network volumes update
+
+# Docker Compose v2. With the old standalone binary: make up COMPOSE=docker-compose
+COMPOSE ?= docker compose
 
 # Default target
 .DEFAULT_GOAL := help
@@ -24,9 +27,9 @@ help:
 ## setup: Initial project setup
 setup:
 	@echo "$(GREEN)Setting up project...$(NC)"
-	@cp .env.example .env 2>/dev/null || echo ".env already exists"
-	@cp frontend/.env.local.example frontend/.env.local 2>/dev/null || echo "frontend/.env.local already exists"
-	@cp backend/.env.example backend/.env 2>/dev/null || echo "backend/.env already exists"
+	@test -f .env && echo ".env already exists" || cp .env.example .env
+	@test -f frontend/.env.local && echo "frontend/.env.local already exists" || cp frontend/.env.example frontend/.env.local
+	@test -f backend/.env && echo "backend/.env already exists" || cp backend/.env.example backend/.env
 	@mkdir -p docker/nginx/ssl
 	@echo "$(GREEN)Setup complete! Please edit .env files with your configuration.$(NC)"
 
@@ -37,22 +40,26 @@ install:
 	@cd backend && npm install
 	@echo "$(GREEN)Dependencies installed!$(NC)"
 
+## dev-memory: Run the backend without Docker, MongoDB or Redis (data is lost on exit)
+dev-memory:
+	@cd backend && npm run dev:memory
+
 ## build: Build all Docker images
 build:
 	@echo "$(GREEN)Building Docker images...$(NC)"
-	@docker-compose build
+	@$(COMPOSE) build
 	@echo "$(GREEN)Build complete!$(NC)"
 
 ## build-nc: Build all Docker images without cache
 build-nc:
 	@echo "$(GREEN)Building Docker images (no cache)...$(NC)"
-	@docker-compose build --no-cache
+	@$(COMPOSE) build --no-cache
 	@echo "$(GREEN)Build complete!$(NC)"
 
 ## up: Start all services in detached mode
 up:
 	@echo "$(GREEN)Starting services...$(NC)"
-	@docker-compose up -d
+	@$(COMPOSE) up -d
 	@echo "$(GREEN)Services started!$(NC)"
 	@echo "$(YELLOW)Frontend: http://localhost:3000$(NC)"
 	@echo "$(YELLOW)Backend: http://localhost:5000$(NC)"
@@ -61,18 +68,18 @@ up:
 ## dev: Start all services with logs
 dev:
 	@echo "$(GREEN)Starting services in development mode...$(NC)"
-	@docker-compose up
+	@$(COMPOSE) up
 
 ## down: Stop all services
 down:
 	@echo "$(RED)Stopping services...$(NC)"
-	@docker-compose down
+	@$(COMPOSE) down
 	@echo "$(GREEN)Services stopped!$(NC)"
 
 ## down-v: Stop all services and remove volumes
 down-v:
 	@echo "$(RED)Stopping services and removing volumes...$(NC)"
-	@docker-compose down -v
+	@$(COMPOSE) down -v
 	@echo "$(GREEN)Services stopped and volumes removed!$(NC)"
 
 ## restart: Restart all services
@@ -81,31 +88,31 @@ restart: down up
 
 ## logs: View logs from all services
 logs:
-	@docker-compose logs -f
+	@$(COMPOSE) logs -f
 
 ## logs-backend: View backend logs
 logs-backend:
-	@docker-compose logs -f backend
+	@$(COMPOSE) logs -f backend
 
 ## logs-frontend: View frontend logs
 logs-frontend:
-	@docker-compose logs -f frontend
+	@$(COMPOSE) logs -f frontend
 
 ## logs-mongodb: View MongoDB logs
 logs-mongodb:
-	@docker-compose logs -f mongodb
+	@$(COMPOSE) logs -f mongodb
 
 ## logs-redis: View Redis logs
 logs-redis:
-	@docker-compose logs -f redis
+	@$(COMPOSE) logs -f redis
 
 ## logs-nginx: View Nginx logs
 logs-nginx:
-	@docker-compose logs -f nginx
+	@$(COMPOSE) logs -f nginx
 
 ## ps: List all running containers
 ps:
-	@docker-compose ps
+	@$(COMPOSE) ps
 
 ## stats: Show container resource usage
 stats:
@@ -113,44 +120,47 @@ stats:
 
 ## shell-backend: Open shell in backend container
 shell-backend:
-	@docker-compose exec backend sh
+	@$(COMPOSE) exec backend sh
 
 ## shell-frontend: Open shell in frontend container
 shell-frontend:
-	@docker-compose exec frontend sh
+	@$(COMPOSE) exec frontend sh
 
 ## shell-mongodb: Open MongoDB shell
 shell-mongodb:
-	@docker-compose exec mongodb mongosh -u admin -p admin123
+	@$(COMPOSE) exec mongodb sh -c 'mongosh -u "$$MONGO_INITDB_ROOT_USERNAME" -p "$$MONGO_INITDB_ROOT_PASSWORD"'
 
 ## shell-redis: Open Redis CLI
 shell-redis:
-	@docker-compose exec redis redis-cli -a redis123
+	@$(COMPOSE) exec redis redis-cli
 
-## test-backend: Run backend tests
+## test: Run all tests (on this machine)
+test: test-backend test-frontend
+
+## test-backend: Run backend tests (on this machine: the in-memory MongoDB does not run on Alpine)
 test-backend:
 	@echo "$(GREEN)Running backend tests...$(NC)"
-	@docker-compose exec backend npm test
+	@cd backend && npm test
 
-## test-frontend: Run frontend tests
+## test-frontend: Run frontend tests (on this machine)
 test-frontend:
 	@echo "$(GREEN)Running frontend tests...$(NC)"
-	@docker-compose exec frontend npm test
+	@cd frontend && npm test
 
 ## lint-backend: Lint backend code
 lint-backend:
 	@echo "$(GREEN)Linting backend code...$(NC)"
-	@docker-compose exec backend npm run lint
+	@$(COMPOSE) exec backend npm run lint
 
 ## lint-frontend: Lint frontend code
 lint-frontend:
 	@echo "$(GREEN)Linting frontend code...$(NC)"
-	@docker-compose exec frontend npm run lint
+	@$(COMPOSE) exec frontend npm run lint
 
 ## clean: Clean up containers, images, and volumes
 clean:
 	@echo "$(RED)Cleaning up Docker resources...$(NC)"
-	@docker-compose down -v --rmi all --remove-orphans
+	@$(COMPOSE) down -v --rmi all --remove-orphans
 	@echo "$(GREEN)Cleanup complete!$(NC)"
 
 ## prune: Remove all unused Docker resources
@@ -162,19 +172,19 @@ prune:
 ## backup-db: Backup MongoDB database
 backup-db:
 	@echo "$(GREEN)Backing up MongoDB...$(NC)"
-	@docker-compose exec mongodb mongodump -u admin -p admin123 --authenticationDatabase admin -o /backup
+	@$(COMPOSE) exec mongodb sh -c 'mongodump -u "$$MONGO_INITDB_ROOT_USERNAME" -p "$$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin -o /backup'
 	@echo "$(GREEN)Backup complete! Check MongoDB container /backup directory$(NC)"
 
 ## restore-db: Restore MongoDB database
 restore-db:
 	@echo "$(GREEN)Restoring MongoDB...$(NC)"
-	@docker-compose exec mongodb mongorestore -u admin -p admin123 --authenticationDatabase admin /backup
+	@$(COMPOSE) exec mongodb sh -c 'mongorestore -u "$$MONGO_INITDB_ROOT_USERNAME" -p "$$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin /backup'
 	@echo "$(GREEN)Restore complete!$(NC)"
 
 ## health: Check health of all services
 health:
 	@echo "$(GREEN)Checking service health...$(NC)"
-	@curl -f http://localhost:5000/health || echo "$(RED)Backend unhealthy$(NC)"
+	@curl -f http://localhost:5000/api/health || echo "$(RED)Backend unhealthy$(NC)"
 	@curl -f http://localhost:3000/api/health || echo "$(RED)Frontend unhealthy$(NC)"
 	@curl -f http://localhost:80/health || echo "$(RED)Nginx unhealthy$(NC)"
 	@echo "$(GREEN)Health check complete!$(NC)"
@@ -182,29 +192,29 @@ health:
 ## prod-build: Build production images
 prod-build:
 	@echo "$(GREEN)Building production images...$(NC)"
-	@docker-compose -f docker-compose.prod.yml build
+	@$(COMPOSE) -f docker-compose.prod.yml build
 	@echo "$(GREEN)Production build complete!$(NC)"
 
 ## prod-up: Start production services
 prod-up:
 	@echo "$(GREEN)Starting production services...$(NC)"
-	@docker-compose -f docker-compose.prod.yml up -d
+	@$(COMPOSE) -f docker-compose.prod.yml up -d
 	@echo "$(GREEN)Production services started!$(NC)"
 
 ## prod-down: Stop production services
 prod-down:
 	@echo "$(RED)Stopping production services...$(NC)"
-	@docker-compose -f docker-compose.prod.yml down
+	@$(COMPOSE) -f docker-compose.prod.yml down
 	@echo "$(GREEN)Production services stopped!$(NC)"
 
 ## prod-logs: View production logs
 prod-logs:
-	@docker-compose -f docker-compose.prod.yml logs -f
+	@$(COMPOSE) -f docker-compose.prod.yml logs -f
 
 ## ssl-init: Initialize SSL certificates with Let's Encrypt
 ssl-init:
 	@echo "$(GREEN)Initializing SSL certificates...$(NC)"
-	@docker-compose -f docker-compose.prod.yml run --rm certbot certonly \
+	@$(COMPOSE) -f docker-compose.prod.yml run --rm --entrypoint certbot certbot certonly \
 		--webroot --webroot-path=/var/www/certbot \
 		-d your-domain.com -d www.your-domain.com \
 		--email your-email@example.com --agree-tos --no-eff-email
@@ -213,20 +223,20 @@ ssl-init:
 ## ssl-renew: Renew SSL certificates
 ssl-renew:
 	@echo "$(GREEN)Renewing SSL certificates...$(NC)"
-	@docker-compose -f docker-compose.prod.yml run --rm certbot renew
-	@docker-compose -f docker-compose.prod.yml restart nginx
+	@$(COMPOSE) -f docker-compose.prod.yml run --rm --entrypoint certbot certbot renew
+	@$(COMPOSE) -f docker-compose.prod.yml restart nginx
 	@echo "$(GREEN)SSL certificates renewed!$(NC)"
 
 ## network: Show Docker network information
 network:
-	@docker network inspect shortlinks-app_tinyurl-network
+	@docker network ls --filter name=tinyurl-network
 
 ## volumes: Show Docker volumes
 volumes:
-	@docker volume ls | grep shortlinks
+	@docker volume ls --filter label=com.docker.compose.volume
 
 ## update: Update all Docker images
 update:
 	@echo "$(GREEN)Updating Docker images...$(NC)"
-	@docker-compose pull
+	@$(COMPOSE) pull
 	@echo "$(GREEN)Images updated!$(NC)"

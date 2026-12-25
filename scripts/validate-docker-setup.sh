@@ -5,6 +5,9 @@
 # Validates Docker configuration and environment
 # ==============================================
 
+# Paths below are relative to the repository root
+cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
+
 # Colors
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -99,9 +102,15 @@ print_header "Docker Setup Validation"
 # 1. Check required software
 print_header "1. Checking Required Software"
 check_command "docker"
-check_command "docker-compose"
+if docker compose version &> /dev/null; then
+    print_success "Docker Compose v2 is installed"
+else
+    print_error "Docker Compose v2 (\"docker compose\") is not installed"
+fi
 check_command "git"
-check_command "make"
+if ! command -v make &> /dev/null; then
+    print_warning "make is not installed. Run the docker compose commands directly instead."
+fi
 
 # 2. Check Docker is running
 print_header "2. Checking Docker Status"
@@ -117,7 +126,6 @@ check_file "docker-compose.yml"
 check_file "docker-compose.prod.yml"
 check_file ".env.example"
 check_file "Makefile"
-check_file "DOCKER-SETUP.md"
 
 # 4. Check Dockerfiles
 print_header "4. Checking Dockerfiles"
@@ -132,7 +140,7 @@ check_file "backend/.dockerignore"
 
 # 6. Check environment files
 print_header "6. Checking Environment Files"
-check_file "frontend/.env.local.example"
+check_file "frontend/.env.example"
 check_file "backend/.env.example"
 
 if [ -f ".env" ]; then
@@ -144,7 +152,7 @@ fi
 if [ -f "frontend/.env.local" ]; then
     print_success "Frontend .env.local exists"
 else
-    print_warning "Frontend .env.local not found. Run: cp frontend/.env.local.example frontend/.env.local"
+    print_warning "Frontend .env.local not found. Run: cp frontend/.env.example frontend/.env.local"
 fi
 
 if [ -f "backend/.env" ]; then
@@ -159,19 +167,24 @@ check_directory "frontend"
 check_directory "backend"
 check_directory "docker"
 check_directory "docker/nginx"
+check_file "backend/package-lock.json"
+check_file "frontend/package-lock.json"
 
 # 8. Validate critical environment variables
 print_header "8. Validating Environment Variables"
 if [ -f ".env" ]; then
-    check_env_var ".env" "NODE_ENV"
-    check_env_var ".env" "MONGODB_URI"
-    check_env_var ".env" "REDIS_HOST"
+    check_env_var ".env" "MONGO_USER"
+    check_env_var ".env" "MONGO_PASSWORD"
+    check_env_var ".env" "REDIS_PASSWORD"
     check_env_var ".env" "JWT_SECRET"
+    check_env_var ".env" "JWT_REFRESH_SECRET"
     check_env_var ".env" "FRONTEND_URL"
+    check_env_var ".env" "API_URL"
+    check_env_var ".env" "SHORT_DOMAIN"
 
     # Check for default/insecure values
-    if grep -q "JWT_SECRET=your-super-secret-jwt-key-change-in-production" ".env" 2>/dev/null; then
-        print_warning "JWT_SECRET is using default value. Change it for security!"
+    if grep -qE "^JWT_(REFRESH_)?SECRET=your-super-secret" ".env" 2>/dev/null; then
+        print_warning "The JWT secrets are the example values. The production setup refuses to start with them."
     fi
 
     if grep -q "MONGO_PASSWORD=admin123" ".env" 2>/dev/null; then
@@ -183,23 +196,27 @@ fi
 
 # 9. Check Docker Compose syntax
 print_header "9. Validating Docker Compose Files"
-if docker-compose config &> /dev/null; then
+if docker compose config &> /dev/null; then
     print_success "docker-compose.yml syntax is valid"
 else
     print_error "docker-compose.yml has syntax errors"
 fi
 
-if docker-compose -f docker-compose.prod.yml config &> /dev/null; then
-    print_success "docker-compose.prod.yml syntax is valid"
+if docker compose -f docker-compose.prod.yml config &> /dev/null; then
+    print_success "docker-compose.prod.yml is valid"
+elif [ ! -f ".env" ]; then
+    print_warning "docker-compose.prod.yml needs a .env file"
 else
-    print_error "docker-compose.prod.yml has syntax errors"
+    print_error "docker-compose.prod.yml has errors. Run: docker compose -f docker-compose.prod.yml config"
 fi
 
 # 10. Check port availability
 print_header "10. Checking Port Availability"
 check_port() {
     local port=$1
-    if lsof -Pi :$port -sTCP:LISTEN -t >/dev/null 2>&1; then
+    if ! command -v lsof &> /dev/null; then
+        print_info "Cannot check port $port (lsof is not installed)"
+    elif lsof -Pi :$port -sTCP:LISTEN -t >/dev/null 2>&1; then
         print_warning "Port $port is already in use"
         return 1
     else
@@ -221,7 +238,7 @@ if command -v df &> /dev/null; then
     print_info "Available disk space: $available_space"
 
     # Convert to GB for comparison (simplified)
-    available_gb=$(df -BG . | awk 'NR==2 {print $4}' | sed 's/G//')
+    available_gb=$(df -Pk . | awk 'NR==2 {print int($4 / 1048576)}')
     if [ "$available_gb" -lt 5 ]; then
         print_warning "Low disk space. At least 5GB recommended."
     else
@@ -248,7 +265,7 @@ echo -e "${YELLOW}Warnings:${NC} $WARNINGS"
 echo -e "\n"
 if [ $FAILED -eq 0 ]; then
     echo -e "${GREEN}✓ Docker setup validation passed!${NC}"
-    echo -e "${GREEN}You can proceed with: make build && make up${NC}"
+    echo -e "${GREEN}You can proceed with: docker compose up --build${NC}"
     exit 0
 else
     echo -e "${RED}✗ Docker setup validation failed!${NC}"

@@ -20,6 +20,7 @@ lerna-debug.log*
 .env.test.local
 .env.production.local
 .env.*.local
+.env.*
 
 # ===================================
 # Next.js (Frontend)
@@ -227,10 +228,29 @@ local/
 sandbox/
 
 # ===================================
-# Documentation Files
+# Private Notes and AI Tooling
 # ===================================
-# Ignore all markdown files
-*.md
+# README.md and other documentation are committed; these are not.
+# Both cases are listed because matching is case-sensitive on Linux.
+CLAUDE.md
+claude.md
+AGENTS.md
+agents.md
+.claude/
+.omc/
+.serena/
+PLANNING.md
+planning.md
+TASKS.md
+tasks.md
+PLAN.md
+plan.md
+PRD.md
+prd.md
+[Pp][Rr][Dd]*.docx
+*[Pp][Rr][Dd].docx
+docs/plan/
+docs/plans/
 
 # ===================================
 # Keep These Files
