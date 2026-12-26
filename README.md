@@ -27,15 +27,15 @@ sharing, webhooks, subscriptions and an admin console. The interface is branded
 |---|---|
 | Links | Shorten with a random or custom slug, tags, folders, expiry date, click limit, password protection, activate/deactivate, bulk actions, CSV/JSON import and export |
 | Redirects | `GET /<slug>` answers with a 301 and records the click; password-protected links show a password form; social-media crawlers get a preview page; unknown links answer 404 and expired, disabled or over-limit links 410, with a readable page for browsers and JSON for programs |
-| Analytics | Clicks and unique visitors over time, countries, devices, browsers, referrers, per-link and per-account views, comparison, trending links, CSV/JSON export, live updates over WebSocket |
-| Custom domains | Add a domain, verify it by DNS record, check its certificate, serve your own links on it |
-| QR codes | PNG or data URL for any link (paid plans) |
+| Analytics | Clicks and unique visitors over time, countries (per link and for the whole account), devices, browsers, referrers, comparison, trending links, CSV/JSON export, live updates over WebSocket. How far back you can look depends on the plan |
+| Custom domains | Add a domain, verify it by DNS record, HTTP file or meta tag, check its certificate, create links on it, see and export its analytics, hand it to another account |
+| QR codes | On every plan: drawn in the browser on the home page and in the dashboard (with PNG download), and as PNG or data URL from the API |
 | Sharing | Share a link's statistics by token or with another account |
-| Webhooks | Signed HTTP callbacks for link events, with retries and a delivery log |
+| Webhooks | Signed HTTP callbacks for link events, with retries, a delivery log and secret rotation (API only: the dashboard has no screen for them) |
 | Accounts | Email and password, Google and GitHub sign-in, email verification, password reset, per-device sessions |
 | Billing | Plans, usage and quotas, upgrade/downgrade/cancel, 2Checkout hosted checkout, invoices |
 | Support | Users open tickets and reply; admins answer them |
-| Admin console | Users, links, payments, tickets, platform analytics, system health, audit log, settings, backups |
+| Admin console | Users, links, payments and refunds, tickets, platform analytics, system health, audit log, backups, and four site settings: maintenance mode, open or closed registration, an announcement banner, webhooks per user |
 | Operations | Health, readiness and liveness probes, metrics, structured logs, graceful shutdown |
 
 ## Quick start
@@ -88,12 +88,14 @@ cp .env.example .env
 docker compose up --build         # or: make setup build up
 ```
 
-This starts MongoDB, Redis, the backend, the frontend and nginx. See
-[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) before using `docker-compose.prod.yml`.
+This starts MongoDB, Redis, the backend, the frontend and nginx. For production,
+`docker-compose.prod.yml` adds certbot and HTTPS; the steps are in
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
-> The Docker files were corrected against the current code and checked by reading
-> and by parsing the compose files. They have **not** been run: no Docker was
-> available where this was done. Treat the first `docker compose up` as a test.
+> The Docker files, the nginx configuration and the certificate scripts were
+> checked by parsing them and by testing the scripts with stand-ins for `nginx`
+> and `certbot`. They have **not** been run: no Docker was available where this
+> was done. Treat the first `docker compose up` as a test.
 
 ### Create the first admin
 
@@ -135,11 +137,11 @@ code reads, with comments:
 | `TRUST_PROXY` | no | `1` | Number of reverse proxies in front of the API |
 | `COOKIE_SAME_SITE`, `COOKIE_DOMAIN` | no | `strict`, unset | Refresh-cookie attributes |
 | `SHORT_DOMAIN` | in production | `localhost:<PORT>` | Host that serves short links: a bare host such as `sho.rt`, without `http://` or a path |
-| `REDIS_ENABLED`, `REDIS_URL` | no | off | Cache. The app runs without Redis |
+| `REDIS_ENABLED`, `REDIS_URL` | no | off | Cache, and rate-limit counters shared between backend instances. The app runs without Redis, and carries on without it when the connection is lost |
 | `MONGODB_POOL_SIZE`, `MONGODB_SERVER_SELECTION_TIMEOUT`, `MONGODB_SOCKET_TIMEOUT`, `MONGODB_DIRECT_CONNECTION` | no | see example file | Connection tuning |
 | `IP_HASH_SECRET` | set it in production | a public default | Secret mixed into hashed visitor IPs |
 | `METRICS_TOKEN` | no | empty | Bearer token for `GET /api/metrics` in production |
-| `QR_CODE_ENABLED`, `QR_CODE_SIZE`, `QR_CODE_MARGIN`, `QR_CODE_ERROR_CORRECTION` | no | off, `300`, `4`, `M` | QR codes |
+| `QR_CODE_ENABLED`, `QR_CODE_SIZE`, `QR_CODE_MARGIN`, `QR_CODE_ERROR_CORRECTION` | no | on, `300`, `4`, `M` | QR codes drawn by the server. Only `QR_CODE_ENABLED=false` switches them off |
 | `ENABLE_EMAIL`, `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_USER`, `EMAIL_PASSWORD`, `EMAIL_FROM` | no | off | SMTP. Set `EMAIL_FROM` to an address on your own domain |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_CALLBACK_URL` | no | empty | Google sign-in. The callback must be on the API host |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_CALLBACK_URL` | no | empty | GitHub sign-in |
@@ -217,7 +219,7 @@ backend/
     services/             business logic
     models/               Mongoose schemas
     middleware/           auth, validation, rate limits, errors
-    jobs/                 cache warming, link expiry, subscription expiry
+    jobs/                 cache warming, link expiry, subscription expiry, analytics roll-ups
     scripts/              seedAdmin, maintenance
     utils/
   scripts/dev-memory.js   zero-setup launcher
@@ -227,7 +229,7 @@ frontend/
   components/             UI by area
   hooks/, lib/, stores/, providers/, types/
   __tests__/
-docker/                   Dockerfiles and the nginx configuration
+docker/                   Dockerfiles, the nginx configuration, certificate scripts
 docker-compose.yml        local stack
 docker-compose.prod.yml   production stack
 docs/                     API reference and deployment guide
@@ -235,24 +237,40 @@ docs/                     API reference and deployment guide
 
 ## Plans and limits
 
-Four plans are created at first start if the database has none. Prices and
-limits live in `backend/src/services/planSeed.service.ts`.
+Four plans are created at first start if the database has none. Everything the
+server enforces comes from one table, `DEFAULT_PLANS` in
+`backend/src/services/planSeed.service.ts`; the pricing page, the billing pages
+and the API show the same figures.
 
-| Plan | Price / month | Active links | Tracked clicks | Custom domains | QR codes and password protection |
-|---|---|---|---|---|---|
-| Free | $0 | 50 | 1,000 | – | – |
-| Pro | $9 | 1,000 | 50,000 | – | yes |
-| Business | $29 | 10,000 | 500,000 | 10 | yes |
-| Enterprise | $99 | unlimited | unlimited | unlimited | yes |
+| | Free | Pro | Business | Enterprise |
+|---|---|---|---|---|
+| Price per month (default) | $0 | $9 | $29 | $99 |
+| Active links | 50 | 1,000 | 10,000 | unlimited |
+| Tracked clicks per billing period | 1,000 | 50,000 | 500,000 | unlimited |
+| Custom domains | – | 1 | 10 | unlimited |
+| Analytics history | 30 days | 90 days | 365 days | 730 days |
+| Password-protected links | – | yes | yes | yes |
+| QR codes, custom slugs, expiry dates, bulk actions | yes | yes | yes | yes |
 
-Reaching the link limit blocks creating new links; existing links keep
-redirecting. The click figure is shown on the usage page but is not enforced.
-Each plan also stores an analytics-retention figure, which is not enforced
-either: click records are kept for 730 days on every plan.
-
-A paid plan that has run out is set back to Free by a job that runs once a day,
-so paid limits can stay in effect for up to a day after the end date. Renewing
-subscriptions get seven days of grace.
+- **Link limit.** At the limit, creating or re-activating a link is refused with
+  `LINK_LIMIT_REACHED`. Existing links keep redirecting.
+- **Click limit.** Clicks are counted from the click records since the start of
+  the billing period. At the limit, creating a link is refused with
+  `CLICK_LIMIT_REACHED`; redirects and click recording carry on. The count is
+  cached for up to a minute.
+- **Domain limit.** All of an account's domains count, verified or not. Domains
+  verified before a downgrade keep working.
+- **Analytics history.** Queries never start earlier than the plan allows; the
+  answer says when a range was cut. Click records themselves are kept for 730
+  days on every plan, so upgrading shows older clicks again.
+- **End of a paid plan.** The account counts as Free from the moment access
+  ends: at the end date, or seven days later while auto-renew is on. A daily job
+  then records the change on the account.
+- **Changing the table.** Limits and features are changed in `DEFAULT_PLANS`. At
+  start the server brings the feature fields of the stored plans in line with
+  it; name, price, currency and billing cycle of a stored plan are never
+  overwritten, so prices can be changed in the database.
+- Visitors without an account get the Free rules.
 
 Payments go through 2Checkout's hosted checkout. Until the `TWOCHECKOUT_*`
 variables are set, the billing pages work but starting a checkout answers
@@ -268,23 +286,45 @@ These are deliberate choices in the code. Change them if they do not suit you.
 - **Access tokens last at most one hour** (15 minutes by default).
 - **The link quota counts active links.** Deactivating or deleting a link frees
   its slot.
+- **Shortening the same address twice returns the link you already have**, as
+  long as the request asks for nothing new. A different slug, domain, password,
+  expiry date or click limit creates another link.
 - **Expired links are kept, not deleted.** They stop redirecting (410) and free
   their quota slot, but the slug cannot be registered again.
 - **Deleting a link in the dashboard deactivates it.** It stays listed as inactive.
 - **Banning a user also stops their links from redirecting.**
-- **A custom domain only serves its owner's links.**
-- **Moving a domain to another account is admin-only.**
+- **A custom domain only serves its owner's links**, and only links created on
+  it. A link's domain cannot be changed afterwards.
+- **"Check certificate" on a domain connects to it** and reports whether its
+  certificate is within its dates, lists the domain and is trusted. The stored
+  state follows the last check.
+- **A hostname belongs to whoever verifies it first.** Several accounts may add
+  the same hostname; when one of them verifies it, the other claims are removed.
+- **The owner of a verified domain can offer it to another account** by email
+  address. The offer lasts seven days, the recipient needs a verified email
+  address and room in their plan, and the links on that domain move with it.
+  Admins can still move a domain directly.
 - **Shared statistics pages show the owner's name only**, never the email address.
 - **Slugs are lowercase** and redirects ignore case. Names of the frontend's own
   pages (`login`, `dashboard`, `terms` …) are reserved.
 - **Per-link analytics default to the last 30 days** when no dates are given.
   Click records are deleted after 730 days.
+- **Analytics figures are at most about a minute old**, with or without Redis.
+- **A click through the password form keeps its referrer**: the page that led to
+  the link, not the form.
 - **`/api/metrics` is open outside production.** In production it needs
   `METRICS_TOKEN` as a bearer token or an admin login.
 - **`/api/ready` reports MongoDB only.** Redis is shown as `ok`, `unavailable` or
   `disabled` but never makes the service unready.
-- **Settings stored in the admin console are saved but not applied** by the
-  running server; the page says so.
+- **Admin settings apply without a restart**: at once on the instance that saved
+  them, within 10 seconds on others. Maintenance mode answers 503 on the API
+  except sign-in, the admin console, health checks and payment callbacks; short
+  links keep redirecting.
+- **Refunds need the `payments:refund` permission.** Super admins have it; other
+  admins only when it is listed in their `adminPermissions` in the database.
+- **Without Redis, rate limits are counted per backend process.** With Redis
+  they are shared; if Redis is lost, each process counts by itself until the
+  connection is back, which it retries for as long as it runs.
 
 ## Security
 
@@ -292,40 +332,41 @@ These are deliberate choices in the code. Change them if they do not suit you.
   and OAuth state come from a cryptographic random source.
 - Outbound requests made on a user's behalf (webhooks, link previews, domain
   checks) refuse private, loopback and link-local addresses.
-- Visitor IP addresses are stored hashed with `IP_HASH_SECRET`. Payment records
-  are the exception: they keep the payer's IP address as received.
+- Visitor IP addresses are stored hashed with `IP_HASH_SECRET`, in click records
+  and in new payment records. Payment records written by earlier versions and
+  the admin audit log hold the address as received.
 - Logs never contain passwords, tokens, cookies, email bodies or full destination
   URLs. Each failure is logged once; expected client errors are logged at `info`.
 - Rate limits protect sign-in, registration, email requests, link creation,
-  redirects and exports. They are kept in memory per process.
+  redirects, password attempts on protected links, exports, domain checks and
+  payments. Keys stored in Redis are hashed: no IP address, user ID or email
+  address appears there.
+- Webhook secrets can be replaced (`POST /api/webhooks/:id/rotate-secret`); the
+  old secret stops working at once.
 - In production set `NODE_ENV=production`, strong `JWT_SECRET` and
   `JWT_REFRESH_SECRET`, `IP_HASH_SECRET`, `SHORT_DOMAIN`, `CORS_ORIGIN`, and serve
   everything over HTTPS: the session cookie is marked `Secure`.
 
 ## Known limitations
 
-- Rate limits are per process. Behind several backend instances each one counts
-  separately.
-- There is no flow for a user to hand a domain to another account; an admin has
-  to do it. A hostname can be claimed before it is verified, which blocks others
-  from adding it.
-- Admin-console settings are stored but have no effect on the running server.
-- Refunds need the admin role only; there is no finer permission for them.
-- Webhook secrets cannot be rotated; delete and re-create the webhook.
-- The account-wide geographic view exists in the API but not in the dashboard.
-  Domain export, per-domain traffic sources and meta-tag verification are shown
-  as "not available".
-- Analytics figures in the dashboard can lag a few minutes behind when Redis
-  caching is on.
-- The nginx HTTPS server block is a commented template; see the deployment guide.
-- The landing page's statistics, testimonials and uptime claims are placeholder
-  marketing copy. Replace them with your own before going public.
-- The landing page's pricing table and FAQ promise more than the server gives:
-  QR codes on the Free plan, a custom domain on Pro, click limits counted per
-  link, and API access and several team members on paid plans. The backend does
-  not provide these. The copy comes from `PLANS` in `frontend/lib/constants.ts`
-  and `components/landing/FAQ.tsx`; the server's limits are in
-  `backend/src/services/planSeed.service.ts`.
+- **Docker, nginx and certificates were never run.** See the note under
+  "With Docker" and in the deployment guide.
+- **Customers' custom domains get no certificate by themselves.** The operator
+  adds each name to `CERT_EXTRA_DOMAINS` and re-issues the certificate; until
+  then browsers show a warning on that domain.
+- **One backend instance.** Live updates (Socket.IO) are held in the memory of
+  the process. Running several instances needs a Socket.IO adapter and sticky
+  sessions first; rate limits and the cache are already shared through Redis.
+- **Webhooks have no screen in the dashboard**; they are managed through the API.
+- **Not part of any plan:** API keys, team accounts, white-label pages. The
+  `advancedAnalytics` flag stored with a plan is not checked anywhere.
+- **Maintenance mode does not close open WebSocket connections.**
+- **A domain cannot be taken back from a verified owner** who has since lost the
+  domain name; an admin has to move or delete it.
+- **Earlier payment records and the audit log keep raw IP addresses**; only new
+  payment records are hashed.
+- **Shared statistics pages show the link's lifetime click counter**, which is
+  not limited by the owner's analytics history.
 
 ## More documentation
 
