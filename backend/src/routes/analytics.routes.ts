@@ -37,8 +37,10 @@ import {
   validateUserTimelineQuery,
   userAnalyticsLimiter,
   userAnalyticsExportLimiter,
+  loadAnalyticsRetention,
 } from '../middleware/userAnalytics.validation';
 import { conditionalRateLimit } from '../middleware/smartRateLimiter';
+import { createRateLimitStore } from '../middleware/rateLimiter';
 import { rateLimit } from 'express-rate-limit';
 
 const router = Router();
@@ -48,6 +50,7 @@ const router = Router();
  * 100 requests per minute per IP
  */
 const analyticsRateLimiter = rateLimit({
+  store: createRateLimitStore('analytics-anonymous'),
   windowMs: 60 * 1000, // 1 minute
   max: 100, // 100 requests per window
   message: {
@@ -71,6 +74,13 @@ router.use(authenticateToken);
  * which provides the user. Exports have a stricter limit on top.
  */
 router.use(conditionalRateLimit(analyticsRateLimiter, userAnalyticsLimiter));
+
+/**
+ * Every query below reaches back only as far as the plan of the user includes, and
+ * every answer says how far that is. The validators limit the ranges they are given;
+ * controllers of queries without a range ask for the limit themselves.
+ */
+router.use(loadAnalyticsRetention);
 
 /**
  * GET /api/analytics/link/:linkId

@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { isValidObjectId } from 'mongoose';
 import { webhookService } from '../services/webhook.service';
+import { systemSettings } from '../services/systemSettings.service';
 import { IWebhookDocument, Webhook, WebhookDelivery, WebhookEventType } from '../models/webhook.model';
 import { ApiResponse } from '../types';
 import { AuthRequest } from '../middleware/auth.middleware';
@@ -25,7 +26,7 @@ const assertWebhookId = (id: string): void => {
 
 /**
  * How every handler sends a webhook. The signing secret is left out: it is shown once,
- * in the response to its creation.
+ * in the response to its creation or its rotation.
  */
 const serializeWebhook = (webhook: IWebhookDocument): Record<string, unknown> => {
   const fields: Record<string, unknown> = { ...webhook.toJSON() };
@@ -69,10 +70,15 @@ export const createWebhookController = async (
       throw new ValidationError(`Invalid event types: ${invalidEvents.join(', ')}`);
     }
 
-    // Check webhook limit (e.g., max 10 per user)
+    // The number of webhooks per account is a setting of the administrators
+    const { maxWebhooksPerUser } = await systemSettings.get();
     const existingCount = await Webhook.countDocuments({ userId });
-    if (existingCount >= 10) {
-      throw new ValidationError('Maximum number of webhooks (10) reached');
+    if (existingCount >= maxWebhooksPerUser) {
+      const refusal = new ValidationError(
+        `Maximum number of webhooks (${maxWebhooksPerUser}) reached`
+      );
+      refusal.code = 'WEBHOOK_LIMIT_REACHED';
+      throw refusal;
     }
 
     const webhook = await webhookService.createWebhook(userId, {
@@ -264,6 +270,49 @@ export const deleteWebhookController = async (
     const response: ApiResponse = {
       success: true,
       message: 'Webhook deleted successfully',
+    };
+
+    res.status(200).json(response);
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Replace the signing secret of a webhook
+ * POST /api/webhooks/:id/rotate-secret
+ */
+export const rotateWebhookSecretController = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> => {
+  try {
+    const authReq = req as AuthRequest;
+    const userId = authReq.user?.id;
+    const id = getRequiredParam(req, 'id');
+
+    if (!userId) {
+      const response: ApiResponse = {
+        success: false,
+        error: { code: 'UNAUTHORIZED', message: 'User not authenticated' },
+      };
+      res.status(401).json(response);
+      return;
+    }
+
+    assertWebhookId(id);
+
+    const webhook = await webhookService.rotateSecret(id, userId);
+    if (!webhook) {
+      throw new NotFoundError('Webhook not found');
+    }
+
+    const response: ApiResponse = {
+      success: true,
+      // The only response that carries the new secret
+      data: { webhook: { ...serializeWebhook(webhook), secret: webhook.secret } },
+      message: 'Webhook secret replaced. The previous secret no longer works.',
     };
 
     res.status(200).json(response);

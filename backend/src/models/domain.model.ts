@@ -1,13 +1,28 @@
 import mongoose, { Schema, Document, Model, Types } from 'mongoose';
 import crypto from 'crypto';
 
+/** Every method a stored domain may carry; 'email' was never completed and is only kept for old documents */
+export const VERIFICATION_METHODS = ['dns', 'http', 'meta', 'email'] as const;
+export type VerificationMethod = (typeof VERIFICATION_METHODS)[number];
+
+
+/** Name of the tag a home page carries for verification by meta tag */
+export const VERIFICATION_META_NAME = 'domain-verification';
+
+/** An offer by the owner to hand the domain to whoever holds this email address */
+export interface IDomainTransferOffer {
+  toEmail: string;
+  offeredAt: Date;
+  expiresAt: Date;
+}
+
 // Domain interface - represents a custom domain document in MongoDB
 export interface IDomain {
   domain: string;
   userId: Types.ObjectId;
   isVerified: boolean;
   verificationToken: string;
-  verificationMethod?: 'dns' | 'http' | 'email';
+  verificationMethod?: VerificationMethod;
   dnsRecords: {
     type: 'A' | 'CNAME' | 'TXT';
     name: string;
@@ -15,13 +30,16 @@ export interface IDomain {
     verified: boolean;
   }[];
   sslEnabled: boolean;
+  /** The certificate last found valid for the domain, or the expired one that answers now */
   sslCertificate?: {
-    issuer?: string;
-    expiresAt?: Date;
+    issuer?: string | null;
+    expiresAt?: Date | null;
     autoRenew: boolean;
   };
   isActive: boolean;
   lastVerifiedAt?: Date;
+  /** Set while the owner's offer to another account is open */
+  pendingTransfer?: IDomainTransferOffer | null;
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -33,6 +51,7 @@ export interface IDomainDocument extends IDomain, Document {
   isExpiringSoon(): boolean;
   // Virtual properties
   verificationUrl: string;
+  verificationMetaTag: string;
   dnsVerificationInstructions: Array<{
     type: string;
     name: string;
@@ -53,7 +72,6 @@ const DomainSchema = new Schema<IDomainDocument, IDomainModel>(
     domain: {
       type: String,
       required: [true, 'Domain is required'],
-      unique: true,
       lowercase: true,
       trim: true,
       validate: {
@@ -93,8 +111,8 @@ const DomainSchema = new Schema<IDomainDocument, IDomainModel>(
     verificationMethod: {
       type: String,
       enum: {
-        values: ['dns', 'http', 'email'],
-        message: 'Verification method must be dns, http, or email',
+        values: [...VERIFICATION_METHODS],
+        message: `Verification method must be one of: ${VERIFICATION_METHODS.join(', ')}`,
       },
       default: 'dns',
     },
@@ -155,6 +173,17 @@ const DomainSchema = new Schema<IDomainDocument, IDomainModel>(
       type: Date,
       default: null,
     },
+    pendingTransfer: {
+      type: new Schema<IDomainTransferOffer>(
+        {
+          toEmail: { type: String, required: true, lowercase: true, trim: true },
+          offeredAt: { type: Date, required: true },
+          expiresAt: { type: Date, required: true },
+        },
+        { _id: false }
+      ),
+      default: null,
+    },
   },
   {
     timestamps: true, // Automatically adds createdAt and updatedAt
@@ -164,6 +193,17 @@ const DomainSchema = new Schema<IDomainDocument, IDomainModel>(
 
 // Compound indexes (individual field indexes are defined in the schema)
 DomainSchema.index({ isVerified: 1, isActive: 1 });
+
+// A hostname belongs to one account only once that account has proven control of it.
+// Until then any number of accounts may hold a claim, each account at most one.
+DomainSchema.index(
+  { domain: 1 },
+  { unique: true, partialFilterExpression: { isVerified: true } }
+);
+DomainSchema.index({ domain: 1, userId: 1 }, { unique: true });
+
+// Offers are looked up by the address they were made to
+DomainSchema.index({ 'pendingTransfer.toEmail': 1 }, { sparse: true });
 
 // Pre-save middleware to generate verification token if not present
 DomainSchema.pre('save', function (next) {
@@ -211,11 +251,11 @@ DomainSchema.methods.isExpiringSoon = function (): boolean {
   return domain.sslCertificate.expiresAt <= thirtyDaysFromNow;
 };
 
-// Static method to find domain by domain name
+// Static method to find the verified domain of a hostname, or else one of its claims
 DomainSchema.statics.findByDomain = async function (
   domain: string
 ): Promise<IDomainDocument | null> {
-  return await this.findOne({ domain: domain.toLowerCase() });
+  return await this.findOne({ domain: domain.toLowerCase() }).sort({ isVerified: -1 });
 };
 
 // Static method to find all domains by user ID
@@ -231,6 +271,12 @@ DomainSchema.virtual('verificationUrl').get(function () {
   return `http://${domain.domain}/.well-known/domain-verification.txt`;
 });
 
+// Virtual property to get the tag for verification by meta tag
+DomainSchema.virtual('verificationMetaTag').get(function () {
+  const domain = this as IDomainDocument;
+  return `<meta name="${VERIFICATION_META_NAME}" content="${domain.verificationToken}">`;
+});
+
 // Virtual property to get DNS verification instructions
 DomainSchema.virtual('dnsVerificationInstructions').get(function () {
   const domain = this as IDomainDocument;
@@ -242,8 +288,16 @@ DomainSchema.virtual('dnsVerificationInstructions').get(function () {
   }));
 });
 
-// Ensure virtuals are included in JSON output
-DomainSchema.set('toJSON', { virtuals: true });
+// Ensure virtuals are included in JSON output. An offer that has run out is no offer.
+DomainSchema.set('toJSON', {
+  virtuals: true,
+  transform: (_doc, ret) => {
+    const json = ret as { pendingTransfer?: IDomainTransferOffer | null };
+    const offer = json.pendingTransfer;
+    json.pendingTransfer = offer && new Date(offer.expiresAt) > new Date() ? offer : null;
+    return json;
+  },
+});
 DomainSchema.set('toObject', { virtuals: true });
 
 // Create and export the Domain model

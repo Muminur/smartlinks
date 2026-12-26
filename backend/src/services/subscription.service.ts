@@ -1,5 +1,4 @@
 import { Types } from 'mongoose';
-import Analytics from '../models/analytics.model';
 import Domain from '../models/domain.model';
 import Payment, { IPayment } from '../models/payment.model';
 import Plan, { IPlan, IPlanDocument } from '../models/plan.model';
@@ -16,7 +15,16 @@ import {
   PlanTier,
   TIER_ORDER,
 } from './payment.service';
-import { getAccessEnd, getEffectivePlan, GRACE_PERIOD_DAYS } from './planSeed.service';
+import {
+  DEFAULT_PLANS,
+  countClicksSince,
+  getAccessEnd,
+  getEffectivePlan,
+  getStoredLimits,
+  getUsagePeriodStart,
+  GRACE_PERIOD_DAYS,
+  toApiLimit,
+} from './planSeed.service';
 import { ConflictError, NotFoundError, ValidationError } from '../utils/errorHandler';
 import { logger } from '../utils/logger';
 
@@ -66,11 +74,23 @@ export interface QuotaWarning extends UsageMetric {
   message: string;
 }
 
+/** A paid plan that the user no longer has */
+export interface EndedPlan {
+  plan: PlanTier;
+  /** What the plan is called in this installation */
+  name: string;
+  /** When access to it ended; the free plan applies from then on */
+  endedAt: Date;
+  wasTrial: boolean;
+}
+
 export interface CurrentSubscription {
+  /** The plan whose rules apply: the free plan as soon as access to a paid plan has ended */
   plan: PlanTier;
   /** Same value as `plan`, under the name the dashboard uses */
   currentPlan: PlanTier;
   planDetails: IPlanDocument | null;
+  /** Always true, since `plan` is the plan in force; `endedPlan` tells about one that lapsed */
   isActive: boolean;
   isTrial: boolean;
   trialEndsAt: Date | null;
@@ -81,6 +101,11 @@ export interface CurrentSubscription {
   scheduledPlan: PlanTier | null;
   daysRemaining: number;
   isExpiringSoon: boolean;
+  /**
+   * The paid plan whose access is over, for as long as the user is still stored with it:
+   * the daily job moves such a user to the free plan, after which this is null
+   */
+  endedPlan: EndedPlan | null;
 }
 
 export interface Proration {
@@ -124,39 +149,6 @@ const isExpired = (endDate?: Date | null): boolean =>
 const addDays = (date: Date, days: number): Date => new Date(date.getTime() + days * DAY_MS);
 
 /**
- * Start of the period in which clicks are counted. For a running paid period it
- * is the start of that period. A free plan has no end date, so its periods are
- * the months counted from the day it began. The same goes for a paid period that
- * has not begun yet because it was renewed early.
- */
-const getUsagePeriodStart = (
-  startDate?: Date | null,
-  endDate?: Date | null,
-  now: Date = new Date()
-): Date => {
-  if (!startDate) {
-    return addDays(now, -30);
-  }
-  if (endDate && startDate <= now) {
-    return startDate;
-  }
-  const monthsLater = (months: number): Date => {
-    const date = new Date(startDate);
-    date.setUTCDate(1);
-    date.setUTCMonth(date.getUTCMonth() + months);
-    const lastDay = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0));
-    date.setUTCDate(Math.min(startDate.getUTCDate(), lastDay.getUTCDate()));
-    return date;
-  };
-  const months =
-    (now.getUTCFullYear() - startDate.getUTCFullYear()) * 12 +
-    now.getUTCMonth() -
-    startDate.getUTCMonth();
-  const start = monthsLater(months);
-  return start <= now ? start : monthsLater(months - 1);
-};
-
-/**
  * Subscription Service
  * Plan changes, trials, renewals and quotas
  *
@@ -168,25 +160,57 @@ class SubscriptionService {
     return Plan.getActivePlans();
   }
 
+  /**
+   * The subscription as it applies right now. A paid plan whose access has ended is
+   * reported as the free plan from that moment on, with the plan that ended beside it,
+   * although the user is stored with the paid plan until the daily job has run.
+   */
   async getCurrentSubscription(userId: string): Promise<CurrentSubscription> {
     const user = await this.getUser(userId);
-    const { type, startDate, endDate, autoRenew } = user.plan;
-    const isPaidTier = type !== 'free';
+    const { type: storedTier, startDate, endDate, autoRenew } = user.plan;
+    const { tier, isExpired: hasEnded } = getEffectivePlan(user);
 
-    const [planDetails, state] = await Promise.all([
-      Plan.findOne({ tier: type }),
-      isPaidTier ? paymentService.getSubscriptionState(userId) : null,
+    const [plans, state] = await Promise.all([
+      Plan.find({ tier: { $in: [tier, storedTier] } }),
+      storedTier !== 'free' ? paymentService.getSubscriptionState(userId) : null,
     ]);
-
-    const isActive = !isPaidTier || !isExpired(getAccessEnd(endDate, autoRenew));
-    const daysRemaining = getDaysRemaining(endDate);
+    const planDetails = plans.find((plan) => plan.tier === tier) ?? null;
     const isTrial = state?.isTrial ?? false;
 
+    const accessEnd = getAccessEnd(endDate, autoRenew);
+    if (hasEnded && accessEnd) {
+      return {
+        plan: tier,
+        currentPlan: tier,
+        planDetails,
+        isActive: true,
+        isTrial: false,
+        trialEndsAt: null,
+        autoRenew: false,
+        startDate: accessEnd,
+        endDate: null,
+        cancelledAt: null,
+        scheduledPlan: null,
+        daysRemaining: 0,
+        isExpiringSoon: false,
+        endedPlan: {
+          plan: storedTier,
+          name:
+            plans.find((plan) => plan.tier === storedTier)?.name ??
+            DEFAULT_PLANS.find((plan) => plan.tier === storedTier)?.name ??
+            storedTier,
+          endedAt: accessEnd,
+          wasTrial: isTrial,
+        },
+      };
+    }
+
+    const daysRemaining = getDaysRemaining(endDate);
     return {
-      plan: type,
-      currentPlan: type,
+      plan: tier,
+      currentPlan: tier,
       planDetails,
-      isActive,
+      isActive: true,
       isTrial,
       trialEndsAt: isTrial && endDate ? endDate : null,
       autoRenew,
@@ -195,7 +219,8 @@ class SubscriptionService {
       cancelledAt: state?.cancelledAt ?? null,
       scheduledPlan: state?.scheduledPlan ?? null,
       daysRemaining,
-      isExpiringSoon: Boolean(isPaidTier && endDate && isActive) && daysRemaining <= EXPIRING_SOON_DAYS,
+      isExpiringSoon: Boolean(tier !== 'free' && endDate) && daysRemaining <= EXPIRING_SOON_DAYS,
+      endedPlan: null,
     };
   }
 
@@ -655,11 +680,11 @@ class SubscriptionService {
 
   async getUsageStatistics(userId: string): Promise<UsageStatistics> {
     const user = await this.getUser(userId);
-    const { startDate, endDate, autoRenew } = user.plan;
+    const { endDate, autoRenew } = user.plan;
     return {
       ...(await this.measureUsage(user)),
       plan: getEffectivePlan(user).tier,
-      periodStart: getUsagePeriodStart(startDate, endDate),
+      periodStart: getUsagePeriodStart(user),
       periodEnd: endDate ?? null,
       nextBillingDate: autoRenew && endDate ? endDate : null,
       daysRemaining: getDaysRemaining(endDate),
@@ -751,9 +776,17 @@ class SubscriptionService {
       'plan.startDate': startDate,
       'plan.endDate': endDate,
       'plan.autoRenew': autoRenew,
-      'quota.linksLimit': plan.features.linksLimit,
-      'quota.clicksLimit': plan.features.clicksLimit,
-      'quota.domainsLimit': plan.features.customDomains,
+      ...this.quotaFields(plan.tier),
+    };
+  }
+
+  /** The limits of the tier, as a record on the user; decisions read the plan table */
+  private quotaFields(tier: PlanTier): Record<string, number> {
+    const { linksLimit, clicksLimit, domainsLimit } = getStoredLimits(tier);
+    return {
+      'quota.linksLimit': linksLimit,
+      'quota.clicksLimit': clicksLimit,
+      'quota.domainsLimit': domainsLimit,
     };
   }
 
@@ -801,8 +834,8 @@ class SubscriptionService {
   }
 
   /**
-   * Usage from the data itself, against the limits stored with the subscription.
-   * The number of active links is a counter that the link service keeps up to date.
+   * Usage from the data itself. The number of active links is a counter that the link
+   * service keeps up to date.
    */
   private async countUsage(user: IUserDocument, type: QuotaType): Promise<number> {
     if (type === 'links') {
@@ -812,22 +845,22 @@ class SubscriptionService {
     if (type === 'domains') {
       return Domain.countDocuments({ userId: user._id }).maxTimeMS(USAGE_QUERY_TIMEOUT_MS);
     }
-    const { startDate, endDate } = user.plan;
-    return Analytics.countDocuments({
-      userId: user._id,
-      timestamp: { $gte: getUsagePeriodStart(startDate, endDate) },
-    })
-      .limit(MAX_COUNTED_CLICKS)
-      .maxTimeMS(USAGE_QUERY_TIMEOUT_MS);
+    return countClicksSince(
+      user._id as Types.ObjectId,
+      getUsagePeriodStart(user),
+      MAX_COUNTED_CLICKS
+    );
   }
 
+  /**
+   * Usage against the limit that the server enforces: the one of the plan in force.
+   * A limit of -1 means there is none.
+   */
   private async measure(user: IUserDocument, type: QuotaType): Promise<UsageMetric> {
-    const { isExpired: planExpired, limits } = getEffectivePlan(user);
-    const limit = {
-      links: planExpired ? limits.linksLimit : user.quota.linksLimit,
-      clicks: planExpired ? limits.clicksLimit : user.quota.clicksLimit,
-      domains: planExpired ? limits.customDomains : user.quota.domainsLimit,
-    }[type];
+    const { limits } = getEffectivePlan(user);
+    const limit = toApiLimit(
+      { links: limits.linksLimit, clicks: limits.clicksLimit, domains: limits.customDomains }[type]
+    );
     const used = await this.countUsage(user, type);
     return {
       used,

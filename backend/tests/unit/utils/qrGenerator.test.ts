@@ -288,30 +288,42 @@ describe('QR Generator', () => {
       process.env.ENABLE_QR_CODES = originalEnabled;
     });
 
-    it('should return false when neither variable is true', () => {
-      const originalQRCodeEnabled = process.env.QR_CODE_ENABLED;
-      const originalEnableQRCodes = process.env.ENABLE_QR_CODES;
+    describe('with the switch set as an installation may have it', () => {
+      const NAMES = ['QR_CODE_ENABLED', 'ENABLE_QR_CODES'] as const;
+      const original = NAMES.map((name) => process.env[name]);
 
-      process.env.QR_CODE_ENABLED = 'false';
-      process.env.ENABLE_QR_CODES = 'false';
+      afterEach(() => {
+        NAMES.forEach((name, index) => {
+          if (original[index] === undefined) delete process.env[name];
+          else process.env[name] = original[index];
+        });
+      });
 
-      expect(isQRCodeEnabled()).toBe(false);
+      // QR codes are part of every plan: they are on unless they are switched off
+      it.each<[string | undefined, string | undefined, boolean]>([
+        [undefined, undefined, true],
+        ['', undefined, true],
+        ['true', undefined, true],
+        [undefined, 'true', true],
+        ['false', undefined, false],
+        [undefined, 'false', false],
+        ['false', 'false', false],
+        ['FALSE', undefined, false],
+        [' false ', undefined, false],
+        // One `true` is enough when both names are set, as it always was
+        ['false', 'true', true],
+        ['true', 'false', true],
+        // Only an explicit `false` switches them off
+        ['0', undefined, true],
+        ['off', 'no', true],
+      ])('QR_CODE_ENABLED=%j and ENABLE_QR_CODES=%j give %s', (primary, alias, expected) => {
+        [primary, alias].forEach((value, index) => {
+          if (value === undefined) delete process.env[NAMES[index]];
+          else process.env[NAMES[index]] = value;
+        });
 
-      process.env.QR_CODE_ENABLED = originalQRCodeEnabled;
-      process.env.ENABLE_QR_CODES = originalEnableQRCodes;
-    });
-
-    it('should return false when variables are undefined', () => {
-      const originalQRCodeEnabled = process.env.QR_CODE_ENABLED;
-      const originalEnableQRCodes = process.env.ENABLE_QR_CODES;
-
-      delete process.env.QR_CODE_ENABLED;
-      delete process.env.ENABLE_QR_CODES;
-
-      expect(isQRCodeEnabled()).toBe(false);
-
-      process.env.QR_CODE_ENABLED = originalQRCodeEnabled;
-      process.env.ENABLE_QR_CODES = originalEnableQRCodes;
+        expect(isQRCodeEnabled()).toBe(expected);
+      });
     });
   });
 });

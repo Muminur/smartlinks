@@ -20,11 +20,9 @@ module.exports = {
   ],
   coverageDirectory: 'coverage',
   coverageReporters: ['text', 'lcov', 'html'],
-  // Measured: statements 86%, branches 78%, functions 90%, lines 86%.
-  // Raise the branch figure back to 80 as tests are added.
   coverageThreshold: {
     global: {
-      branches: 75,
+      branches: 80,
       functions: 80,
       lines: 80,
       statements: 80,

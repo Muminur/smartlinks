@@ -124,7 +124,7 @@ describe('short URL of a link without a domain (item V)', () => {
   it.each([undefined, '', 'short.link'])('uses SHORT_DOMAIN for domain %p', async (domain) => {
     process.env.SHORT_DOMAIN = 'sho.rt';
     process.env.NODE_ENV = 'production';
-    const link = await linkService.shortenUrl(userId, { originalUrl: 'https://example.com/v', domain });
+    const { link } = await linkService.shortenUrl(userId, { originalUrl: 'https://example.com/v', domain });
     expect(link.shortUrl).toMatch(/^https:\/\/sho\.rt\//);
   });
 });

@@ -12,6 +12,7 @@ import {
   refundPaymentController,
 } from '../controllers/payment.controller';
 import { authenticateToken, authorizeRoles } from '../middleware/auth.middleware';
+import { REFUND_PERMISSION, loadAdmin, requirePermission } from '../middleware/admin.validation';
 import { validateRequest, validateQuery, validateParams } from '../middleware/validateRequest';
 import {
   checkWebhookIp,
@@ -123,12 +124,13 @@ router.post('/:id/retry', gatewayLimiter, validateParams(paymentIdSchema), retry
 /**
  * @route   POST /api/payments/:id/refund
  * @desc    Refund a completed payment, fully or partially
- * @access  Private (admin)
+ * @access  Private (admins with the permission to refund, read from the database)
  * @body    amount, reason
  */
 router.post(
   '/:id/refund',
-  authorizeRoles(UserRole.ADMIN),
+  loadAdmin,
+  requirePermission(REFUND_PERMISSION),
   validateRequest({ params: paymentIdSchema, body: refundSchema }),
   refundPaymentController
 );

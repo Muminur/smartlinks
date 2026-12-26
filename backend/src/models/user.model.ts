@@ -30,6 +30,13 @@ export interface IUser {
     endDate?: Date;
     autoRenew: boolean;
   };
+  /**
+   * Only `linksCreated` takes part in decisions: it is the number of active links, kept up
+   * to date by the link service. The three limits are a record of the tier in `plan.type`,
+   * written when the plan changes; what applies is the plan table (getEffectivePlan), which
+   * also knows when a paid plan has ended. Nothing maintains `clicksTracked` and
+   * `domainsUsed`: clicks and domains are counted from the data (subscription service).
+   */
   quota: {
     linksCreated: number;
     linksLimit: number;
@@ -65,7 +72,7 @@ export const ADMIN_PERMISSION_SETS = {
   support: ['tickets:read', 'tickets:update', 'users:read'],
   moderator: ['links:read', 'links:flag', 'links:unflag', 'links:delete', 'users:read', 'users:ban', 'users:unban', 'tickets:read', 'tickets:update'],
   admin: ['users:read', 'users:ban', 'users:unban', 'users:delete', 'links:read', 'links:flag', 'links:unflag', 'links:delete', 'config:read', 'tickets:read', 'tickets:update', 'audit:read', 'backup:create'],
-  superadmin: ['users:read', 'users:ban', 'users:unban', 'users:delete', 'links:read', 'links:flag', 'links:unflag', 'links:delete', 'config:read', 'config:update', 'tickets:read', 'tickets:update', 'audit:read', 'backup:create', 'backup:restore', 'system:manage'],
+  superadmin: ['users:read', 'users:ban', 'users:unban', 'users:delete', 'links:read', 'links:flag', 'links:unflag', 'links:delete', 'config:read', 'config:update', 'tickets:read', 'tickets:update', 'audit:read', 'backup:create', 'backup:restore', 'system:manage', 'payments:refund'],
 } as const;
 
 // Sensitive fields that should never be exposed in API responses

@@ -26,7 +26,10 @@ interface TestUser {
 const createUser = async (): Promise<TestUser> => {
   const email = `user-analytics-${++sequence}@example.com`;
   const password = 'Test123456';
-  const user = await User.create({ name: 'Test User', email, password });
+  // The ranges of these tests go back further than the free plan does. What a plan
+  // hides is tested in analyticsRetention.integration.test.ts.
+  const plan = { type: 'enterprise', endDate: new Date(Date.now() + 365 * DAY_MS) };
+  const user = await User.create({ name: 'Test User', email, password, plan });
   const { tokens } = await authService.login({ email, password });
   return { id: user._id as Types.ObjectId, auth: `Bearer ${tokens.accessToken}` };
 };

@@ -34,11 +34,21 @@ import SystemConfig, {
   CONFIG_KEY_PATTERN,
   ConfigCategory,
   ConfigOptions,
-  ISystemConfigDocument,
+  ConfigValueType,
+  ISystemConfig,
 } from '../models/systemConfig.model';
 import { authService } from './auth.service';
 import { CacheService } from './cache.service';
 import { invalidateDomainHostCache } from './domainHost.service';
+import { GRACE_PERIOD_DAYS, getEffectivePlan } from './planSeed.service';
+import { UsageStatistics, subscriptionService } from './subscription.service';
+import {
+  SETTING_DEFINITIONS,
+  SETTING_ERROR,
+  SettingDefinition,
+  getSettingDefinition,
+  systemSettings,
+} from './systemSettings.service';
 import { disconnectUser } from './websocket.service';
 import { getRedisClient } from '../config/redis';
 import { PaginatedResponse } from '../types';
@@ -302,6 +312,184 @@ const isMissingFileError = (error: unknown): boolean =>
   (error as NodeJS.ErrnoException)?.code === 'ENOENT';
 
 /**
+ * Copies of usage and plan limits on the user record that nothing keeps up to date.
+ * What an account uses and may use is measured, not read from them.
+ */
+const UNMAINTAINED_QUOTA_FIELDS = [
+  'clicksTracked',
+  'domainsUsed',
+  'linksLimit',
+  'clicksLimit',
+  'domainsLimit',
+]
+  .map((field) => `-quota.${field}`)
+  .join(' ');
+
+type PlanInForce = ReturnType<typeof getEffectivePlan>['tier'];
+
+/** The plan types that are paid for; an account on any other type is on the free plan */
+const PAID_PLAN_TYPES: ReadonlyArray<IUser['plan']['type']> = ['pro', 'business', 'enterprise'];
+
+/**
+ * An account as its JSON gives it: the record without credentials. `plan` is the plan
+ * on record, which may be a paid one whose access has ended.
+ */
+type UserRecord = Record<string, unknown> & Pick<IUser, 'email' | 'name' | 'role' | 'plan'>;
+
+/** One account in the list of the admin console: the account record, and the plan in force */
+export type AdminUserRow = UserRecord & {
+  /** The plan in force: free once the access of a paid plan has ended */
+  effectivePlan: { type: PlanInForce; isExpired: boolean };
+};
+
+/**
+ * The end dates up to which access to a paid plan has ended, as getEffectivePlan
+ * judges it: at the end date, and for a renewing plan after the grace period
+ */
+const accessEndedBy = (now: Date): { ended: Date; endedIfRenewing: Date } => ({
+  ended: now,
+  endedIfRenewing: new Date(now.getTime() - GRACE_PERIOD_DAYS * DAY_MS),
+});
+
+/** The accounts whose plan in force is the given one */
+const planInForceQuery = (planType: PlanInForce, now: Date): FilterQuery<IUserDocument> => {
+  const { ended, endedIfRenewing } = accessEndedBy(now);
+  if (planType === 'free') {
+    return {
+      $or: [
+        { 'plan.type': { $nin: PAID_PLAN_TYPES } },
+        { 'plan.autoRenew': { $ne: true }, 'plan.endDate': { $lte: ended } },
+        { 'plan.endDate': { $lte: endedIfRenewing } },
+      ],
+    };
+  }
+  return {
+    'plan.type': planType,
+    $or: [
+      // Without an end date, access does not end
+      { 'plan.endDate': null },
+      { 'plan.endDate': { $gt: ended } },
+      { 'plan.autoRenew': true, 'plan.endDate': { $gt: endedIfRenewing } },
+    ],
+  };
+};
+
+/** The plan in force of each account, for use in an aggregation */
+const planInForceExpression = (now: Date): Record<string, unknown> => {
+  const { ended, endedIfRenewing } = accessEndedBy(now);
+  const endDate = { $ifNull: ['$plan.endDate', null] };
+  const hasAccess = {
+    $or: [
+      { $eq: [endDate, null] },
+      { $gt: [endDate, { $cond: [{ $eq: ['$plan.autoRenew', true] }, endedIfRenewing, ended] }] },
+    ],
+  };
+  return {
+    $cond: [{ $and: [{ $in: ['$plan.type', PAID_PLAN_TYPES] }, hasAccess] }, '$plan.type', 'free'],
+  };
+};
+
+/** One account as the admin console shows it */
+export interface AdminUserDetail {
+  user: IUserDocument;
+  /** Totals over all time */
+  stats: { links: number; clicks: number };
+  plan: {
+    /** The plan in force: free once the access of a paid plan has ended */
+    type: PlanInForce;
+    /** The plan on the account record */
+    storedType: string;
+    isExpired: boolean;
+    startDate: Date | null;
+    /** When the paid period ends, or ended */
+    endDate: Date | null;
+    autoRenew: boolean;
+  };
+  /** Use in the running period against the limits of the plan in force; -1 is no limit */
+  usage: Omit<UsageStatistics, 'plan'>;
+}
+
+/** One row of the settings store, as the admin console sees it */
+export interface SettingEntry {
+  /** Absent while nothing is stored for the setting */
+  _id?: string;
+  key: string;
+  /** The value in force */
+  value: unknown;
+  type: ConfigValueType;
+  category: ConfigCategory;
+  description?: string;
+  /** Whether the server acts on it. Rows kept from earlier versions have no effect. */
+  applied: boolean;
+  defaultValue?: unknown;
+  /** No usable value is stored, so the default is in force */
+  isDefault?: boolean;
+  /** A value is stored that the setting cannot have */
+  storedValueIgnored?: boolean;
+  updatedBy?: string;
+  createdAt?: Date;
+  updatedAt?: Date;
+}
+
+type StoredConfig = ISystemConfig & { _id: Types.ObjectId };
+
+const SETTING_KEYS = SETTING_DEFINITIONS.map((definition) => definition.key);
+
+const CONFIG_NOT_FOUND = 'CONFIG_NOT_FOUND';
+
+const withCode = <T extends { code?: string }>(error: T, code: string): T => {
+  error.code = code;
+  return error;
+};
+
+/**
+ * A setting the server applies, with what is stored for it; or, without a definition,
+ * a stored row that nothing reads.
+ */
+function toSettingEntry(definition: SettingDefinition, stored?: StoredConfig | null): SettingEntry;
+function toSettingEntry(definition: undefined, stored: StoredConfig): SettingEntry;
+function toSettingEntry(
+  definition: SettingDefinition | undefined,
+  stored?: StoredConfig | null
+): SettingEntry {
+  const record = stored && {
+    _id: String(stored._id),
+    updatedBy: stored.updatedBy && String(stored.updatedBy),
+    createdAt: stored.createdAt,
+    updatedAt: stored.updatedAt,
+  };
+
+  if (!definition) {
+    const { key, value, type, category, description } = stored as StoredConfig;
+    return { ...record, key, value, type, category, description, applied: false };
+  }
+
+  let value = definition.defaultValue;
+  let isDefault = true;
+  if (stored) {
+    try {
+      value = definition.parse(stored.value);
+      isDefault = false;
+    } catch {
+      // Stored by an earlier version; the default applies until it is replaced
+    }
+  }
+
+  return {
+    ...record,
+    key: definition.key,
+    value,
+    type: definition.type,
+    category: definition.category,
+    description: definition.description,
+    applied: true,
+    defaultValue: definition.defaultValue,
+    isDefault,
+    ...(stored && isDefault && { storedValueIgnored: true }),
+  };
+}
+
+/**
  * Admin Service
  * User, link, ticket and configuration administration, statistics and backups.
  *
@@ -316,26 +504,30 @@ export class AdminService {
   // ==================== Users ====================
 
   /**
-   * Get all users with filters and pagination
+   * Get all users with filters and pagination. Each row carries the plan in force next
+   * to the plan on record, and filtering by plan goes by the plan in force: an account
+   * whose paid plan has ended is listed under Free, as its own page shows it.
    */
   async getAllUsers(
     adminUserId: string,
     filters: UserFilters = {}
-  ): Promise<PaginatedResponse<IUserDocument>> {
+  ): Promise<PaginatedResponse<AdminUserRow>> {
     await this.assertAdmin(adminUserId);
 
+    // One moment for the filter and for the rows, so that they cannot disagree
+    const now = new Date();
     const query: FilterQuery<IUserDocument> = {};
     if (filters.search) {
       const search = buildSearch(filters.search);
       query.$or = [{ email: search }, { name: search }];
     }
     if (filters.role) query.role = filters.role;
-    if (filters.planType) query['plan.type'] = filters.planType;
+    if (filters.planType) query.$and = [planInForceQuery(filters.planType, now)];
     if (filters.isBanned !== undefined) {
       query.isBanned = filters.isBanned ? true : { $ne: true };
     }
 
-    return this.paginate(filters, User.countDocuments(query), (skip, limit) =>
+    const page = await this.paginate(filters, User.countDocuments(query), (skip, limit) =>
       User.find(query)
         .select(SENSITIVE_USER_FIELDS)
         .sort({ createdAt: -1, _id: -1 })
@@ -343,20 +535,30 @@ export class AdminService {
         .limit(limit)
         .maxTimeMS(QUERY_TIMEOUT_MS)
     );
+
+    return {
+      ...page,
+      data: page.data.map((user): AdminUserRow => {
+        // Worked out from the account itself: nothing more is read per row
+        const { tier, isExpired } = getEffectivePlan(user, now);
+        return {
+          ...(user.toJSON() as unknown as UserRecord),
+          effectivePlan: { type: tier, isExpired },
+        };
+      }),
+    };
   }
 
   /**
-   * Get one user together with their link totals
+   * Get one user together with their link totals, the plan in force and what they use
+   * of it. Usage is measured the way the account's own usage page measures it.
    */
-  async getUserById(
-    adminUserId: string,
-    userId: string
-  ): Promise<{ user: IUserDocument; stats: { links: number; clicks: number } }> {
+  async getUserById(adminUserId: string, userId: string): Promise<AdminUserDetail> {
     await this.assertAdmin(adminUserId);
 
     const id = toObjectId(userId, 'user');
     const [user, totals] = await Promise.all([
-      User.findById(id).select(SENSITIVE_USER_FIELDS),
+      User.findById(id).select(`${SENSITIVE_USER_FIELDS} ${UNMAINTAINED_QUOTA_FIELDS}`),
       Link.aggregate<{ links: number; clicks: number }>([
         { $match: { userId: id } },
         { $group: { _id: null, links: { $sum: 1 }, clicks: { $sum: '$clicks' } } },
@@ -367,7 +569,22 @@ export class AdminService {
       throw new NotFoundError('User not found');
     }
 
-    return { user, stats: { links: totals[0]?.links ?? 0, clicks: totals[0]?.clicks ?? 0 } };
+    const { plan: _tier, ...usage } = await subscriptionService.getUsageStatistics(String(id));
+    const { tier, isExpired } = getEffectivePlan(user);
+
+    return {
+      user,
+      stats: { links: totals[0]?.links ?? 0, clicks: totals[0]?.clicks ?? 0 },
+      plan: {
+        type: tier,
+        storedType: user.plan?.type ?? 'free',
+        isExpired,
+        startDate: user.plan?.startDate ?? null,
+        endDate: user.plan?.endDate ?? null,
+        autoRenew: Boolean(user.plan?.autoRenew),
+      },
+      usage,
+    };
   }
 
   /**
@@ -567,8 +784,9 @@ export class AdminService {
       User.countDocuments(),
       User.countDocuments({ isBanned: true }),
       User.countDocuments({ createdAt: { $gte: since } }),
+      // By the plan in force, as the list of users filters them
       User.aggregate<{ _id: IUser['plan']['type']; count: number }>([
-        { $group: { _id: '$plan.type', count: { $sum: 1 } } },
+        { $group: { _id: planInForceExpression(new Date()), count: { $sum: 1 } } },
       ]),
       Link.countDocuments({ isActive: true }),
       Link.countDocuments({ 'moderation.isFlagged': true }),
@@ -959,52 +1177,126 @@ export class AdminService {
   // ==================== System configuration ====================
 
   /**
-   * Get system configuration, optionally for one category
+   * The settings the server applies, each with the value in force, followed by the
+   * rows that earlier versions stored and nothing reads. Optionally for one category.
    */
-  async getSystemConfig(
-    adminUserId: string,
-    category?: ConfigCategory
-  ): Promise<ISystemConfigDocument[]> {
+  async getSystemConfig(adminUserId: string, category?: ConfigCategory): Promise<SettingEntry[]> {
     await this.assertAdmin(adminUserId);
 
-    return SystemConfig.find(category ? { category } : {})
-      .sort({ category: 1, key: 1 })
-      .limit(1000);
+    const [applied, unused] = await Promise.all([
+      SystemConfig.find({ key: { $in: SETTING_KEYS } }).lean<StoredConfig[]>(),
+      SystemConfig.find({ key: { $nin: SETTING_KEYS } }).limit(1000).lean<StoredConfig[]>(),
+    ]);
+    const storedByKey = new Map(applied.map((row) => [row.key, row]));
+
+    return [
+      ...SETTING_DEFINITIONS.map((definition) =>
+        toSettingEntry(definition, storedByKey.get(definition.key))
+      ),
+      ...unused.map((row) => toSettingEntry(undefined, row)),
+    ]
+      .filter((entry) => !category || entry.category === category)
+      .sort(
+        (a, b) => a.category.localeCompare(b.category) || a.key.localeCompare(b.key)
+      );
   }
 
   /**
-   * Set a configuration value, creating the key if it does not exist
+   * Set one of the settings the server applies. The value must be one the setting can
+   * have; its type, category and description are the server's, not the caller's.
    */
   async updateSystemConfig(
     adminUserId: string,
     key: string,
     value: unknown,
-    options: Omit<ConfigOptions, 'updatedBy'> = {},
+    options: Pick<ConfigOptions, 'type'> = {},
     context?: AuditContext
-  ): Promise<ISystemConfigDocument> {
+  ): Promise<SettingEntry> {
     await this.assertAdmin(adminUserId);
+    const definition = this.getDefinition(key);
 
-    if (typeof key !== 'string' || !CONFIG_KEY_PATTERN.test(key)) {
-      throw new ValidationError('Invalid config key');
+    if (!definition) {
+      throw withCode(
+        new ValidationError(
+          `The server has no setting "${key}". The settings are: ${SETTING_KEYS.join(', ')}.`
+        ),
+        SETTING_ERROR.UNKNOWN
+      );
     }
+    if (options.type && options.type !== definition.type) {
+      throw withCode(
+        new ValidationError(`${key} is of type ${definition.type}; its type cannot be changed`),
+        SETTING_ERROR.INVALID_VALUE
+      );
+    }
+    const newValue = definition.parse(value);
 
-    const existing = await SystemConfig.getByKey(key);
-    const updated = await SystemConfig.upsertConfig(key, value, {
-      ...options,
-      updatedBy: new Types.ObjectId(adminUserId),
-    });
+    const previous = await SystemConfig.findOneAndUpdate(
+      { key },
+      {
+        $set: {
+          value: newValue,
+          type: definition.type,
+          category: definition.category,
+          description: definition.description,
+          updatedBy: new Types.ObjectId(adminUserId),
+        },
+      },
+      { upsert: true, new: false }
+    ).lean<StoredConfig>();
+    systemSettings.invalidate();
 
     await this.recordAudit(
       adminUserId,
-      existing ? 'CONFIG_UPDATED' : 'CONFIG_CREATED',
+      previous ? 'CONFIG_UPDATED' : 'CONFIG_CREATED',
       'config',
       key,
-      { ...(existing && { oldValue: existing.value }), newValue: value },
+      { ...(previous && { oldValue: previous.value }), newValue },
       context
     );
     logger.info(`Config ${key} updated by admin ${adminUserId}`);
 
-    return updated;
+    return toSettingEntry(definition, await SystemConfig.findOne({ key }).lean<StoredConfig>());
+  }
+
+  /**
+   * Remove what is stored under a key: a setting goes back to its default, and a row
+   * that nothing reads is gone.
+   * @returns The setting as it is now, or null for a row that nothing read
+   */
+  async deleteSystemConfig(
+    adminUserId: string,
+    key: string,
+    context?: AuditContext
+  ): Promise<SettingEntry | null> {
+    await this.assertAdmin(adminUserId);
+    const definition = this.getDefinition(key);
+
+    const removed = await SystemConfig.findOneAndDelete({ key }).lean<StoredConfig>();
+    if (!removed) {
+      throw withCode(new NotFoundError('Nothing is stored for this setting'), CONFIG_NOT_FOUND);
+    }
+    systemSettings.invalidate();
+
+    await this.recordAudit(
+      adminUserId,
+      'CONFIG_DELETED',
+      'config',
+      key,
+      { oldValue: removed.value },
+      context
+    );
+    logger.info(`Config ${key} removed by admin ${adminUserId}`);
+
+    return definition ? toSettingEntry(definition) : null;
+  }
+
+  /** The setting behind a well-formed key, if the server applies one by that name */
+  private getDefinition(key: string): SettingDefinition | undefined {
+    if (typeof key !== 'string' || !CONFIG_KEY_PATTERN.test(key)) {
+      throw new ValidationError('Invalid config key');
+    }
+    return getSettingDefinition(key);
   }
 
   // ==================== Support tickets ====================
@@ -1287,6 +1579,7 @@ export class AdminService {
       // A failed collection may have been partly written, so clear regardless
       await CacheService.clearAllCache();
       await this.clearAuthCache();
+      systemSettings.invalidate();
 
       const status =
         collectionsFailed.length === 0

@@ -156,6 +156,53 @@ export const parseReferrer = (referrerUrl?: string) => {
   }
 };
 
+/** Longest referrer accepted from a form field; browsers send far shorter ones */
+export const MAX_REFERRER_LENGTH = 2048;
+
+/** What a browser can send as a referrer: a web page, or an Android app */
+const REFERRER_PROTOCOLS = new Set(['http:', 'https:', 'android-app:']);
+
+/**
+ * A referrer that did not arrive in the Referer header, as a browser would have sent it:
+ * an absolute address of limited length, without credentials or fragment. Anything else
+ * is undefined. The value comes from the visitor, so it proves nothing, like the header.
+ */
+export const toReferrerUrl = (value: unknown): string | undefined => {
+  if (typeof value !== 'string' || value.length > MAX_REFERRER_LENGTH) {
+    return undefined;
+  }
+  try {
+    const url = new URL(value);
+    if (!REFERRER_PROTOCOLS.has(url.protocol)) {
+      return undefined;
+    }
+    url.username = '';
+    url.password = '';
+    url.hash = '';
+    return url.href.length <= MAX_REFERRER_LENGTH ? url.href : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * The page a visitor came from. The password form of a protected link is submitted
+ * without a referrer, so it carries the one of the visit that showed the form in a field.
+ * @param req - Express request object
+ * @returns Referrer as received, or undefined for a direct visit
+ */
+export const getReferrerUrl = (req: Request): string | undefined => {
+  const carried =
+    req.method === 'POST'
+      ? toReferrerUrl((req.body as { referrer?: unknown } | undefined)?.referrer)
+      : undefined;
+  if (carried) {
+    return carried;
+  }
+  const header = req.headers.referer ?? req.headers.referrer;
+  return typeof header === 'string' ? header : undefined;
+};
+
 /**
  * Extract UTM parameters from URL query string
  * UTM parameters are used for campaign tracking

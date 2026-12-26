@@ -69,6 +69,7 @@ jest.mock('../src/middleware/auth.middleware', () => {
 
 import { paymentService } from '../src/services/payment.service';
 import { authService } from '../src/services/auth.service';
+import User from '../src/models/user.model';
 import { authenticateToken } from '../src/middleware/auth.middleware';
 import { UnauthorizedError } from '../src/utils/errorHandler';
 
@@ -204,13 +205,29 @@ describe('Payment Controller', () => {
   });
 
   describe('POST /api/payments/:id/refund', () => {
-    it('should process refund successfully', async () => {
-      // Refunds require admin role
+    /** The refund route reads the calling admin and their permissions from the database */
+    const signInAsSuperAdmin = (): void => {
       (authService.verifyAccessToken as jest.Mock).mockReturnValue({
         id: mockUserId,
         email: 'admin@example.com',
         role: 'admin',
       });
+      jest.spyOn(User, 'findById').mockReturnValue({
+        select: () =>
+          Promise.resolve({
+            _id: mockUserId,
+            email: 'admin@example.com',
+            name: 'Admin',
+            role: 'admin',
+            isBanned: false,
+            isSuperAdmin: true,
+          }),
+      } as never);
+    };
+
+    it('should process refund successfully', async () => {
+      // Refunds require the permission to refund, which super admins hold
+      signInAsSuperAdmin();
 
       (paymentService.processRefund as jest.Mock).mockResolvedValue({
         ...mockPayment,
@@ -240,12 +257,8 @@ describe('Payment Controller', () => {
     });
 
     it('should return 400 for missing refund reason', async () => {
-      // The role check comes before validation
-      (authService.verifyAccessToken as jest.Mock).mockReturnValue({
-        id: mockUserId,
-        email: 'admin@example.com',
-        role: 'admin',
-      });
+      // The permission check comes before validation
+      signInAsSuperAdmin();
 
       const response = await request(app)
         .post(`/api/payments/${mockPaymentId}/refund`)

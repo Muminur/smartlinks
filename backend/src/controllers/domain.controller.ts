@@ -1,9 +1,65 @@
 import { Request, Response, NextFunction } from 'express';
-import { domainService } from '../services/domain.service';
+import {
+  DomainDateRange,
+  DomainRetention,
+  NO_CERTIFICATE_ON_RECORD,
+  TRANSFER_OFFER_DAYS,
+  domainService,
+} from '../services/domain.service';
 import { ApiResponse, UserRole } from '../types';
 import { AuthRequest } from '../middleware/auth.middleware';
-import { ValidationError } from '../utils/errorHandler';
+import { RETENTION_HEADER } from '../middleware/userAnalytics.validation';
+import { UnauthorizedError, ValidationError } from '../utils/errorHandler';
+import {
+  DownloadFormat,
+  MAX_EXPORT_EVENTS,
+  datedFilename,
+  sendDownload,
+  toAnalyticsCsvChunks,
+  toJsonChunks,
+} from '../utils/exportUtils';
 import { getRequiredParam, getStringParam } from '../utils/requestParams';
+
+/** The caller's ID; the routes that use this have authenticated the request */
+const getUserId = (req: Request): string => {
+  const userId = (req as AuthRequest).user?.id;
+  if (!userId) {
+    throw new UnauthorizedError('User not authenticated');
+  }
+  return userId;
+};
+
+const parseDate = (value: unknown, name: string): Date | undefined => {
+  if (value === undefined || value === '') return undefined;
+  const date = typeof value === 'string' ? new Date(value) : new Date(NaN);
+  if (Number.isNaN(date.getTime())) {
+    throw new ValidationError(`${name} must be a date, for example 2026-01-31 or 2026-01-31T00:00:00Z`);
+  }
+  return date;
+};
+
+/**
+ * Says how much history the plan of the domain's owner includes, in the header that
+ * every analytics answer carries it in, and lets browsers on other origins read it.
+ */
+const setRetentionHeader = (res: Response, retention: DomainRetention): void => {
+  res.setHeader(RETENTION_HEADER, JSON.stringify(retention));
+  // Keep what the CORS middleware exposes already
+  res.setHeader(
+    'Access-Control-Expose-Headers',
+    [res.getHeader('Access-Control-Expose-Headers'), RETENTION_HEADER].flat().filter(Boolean).join(', ')
+  );
+};
+
+/** The optional `startDate` and `endDate` of a query string */
+const parseDateRange = (req: Request): DomainDateRange => {
+  const startDate = parseDate(req.query.startDate, 'startDate');
+  const endDate = parseDate(req.query.endDate, 'endDate');
+  if (startDate && endDate && startDate > endDate) {
+    throw new ValidationError('startDate must not be after endDate');
+  }
+  return { startDate, endDate };
+};
 
 /**
  * Add a new custom domain
@@ -374,30 +430,17 @@ export const validateSSLController = async (
 
     const id = getRequiredParam(req, 'id');
 
-    // Get domain to verify ownership
-    const domain = await domainService.getDomainById(id, userId);
-
-    // Validate SSL certificate
-    const sslValidation = await domainService.validateSSLCertificate(domain.domain);
-
-    // Update domain with SSL info if valid
-    if (sslValidation.valid && sslValidation.issuer && sslValidation.expiresAt) {
-      domain.sslEnabled = true;
-      domain.sslCertificate = {
-        issuer: sslValidation.issuer,
-        expiresAt: sslValidation.expiresAt,
-        autoRenew: domain.sslCertificate?.autoRenew ?? true,
-      };
-      await domain.save();
-    }
+    // SSL is on afterwards exactly when the certificate is valid for the domain
+    const { domain, ssl } = await domainService.checkDomainCertificate(id, userId);
 
     const response: ApiResponse = {
       success: true,
       data: {
         domain: domain.domain,
-        ssl: sslValidation,
+        sslEnabled: domain.sslEnabled,
+        ssl,
       },
-      message: sslValidation.valid
+      message: ssl.valid
         ? 'SSL certificate is valid and has been updated'
         : 'SSL certificate validation failed',
     };
@@ -608,14 +651,15 @@ export const getDomainAnalyticsController = async (
     }
 
     const id = getRequiredParam(req, 'id');
-    const { startDate, endDate } = req.query;
-
-    // Parse dates if provided
-    const start = startDate ? new Date(startDate as string) : undefined;
-    const end = endDate ? new Date(endDate as string) : undefined;
+    const { startDate, endDate } = parseDateRange(req);
 
     // Get analytics
-    const analytics = await domainService.getDomainAnalytics(id, userId, start, end);
+    const { retention, ...analytics } = await domainService.getDomainAnalytics(
+      id,
+      userId,
+      startDate,
+      endDate
+    );
 
     const response: ApiResponse = {
       success: true,
@@ -623,6 +667,164 @@ export const getDomainAnalyticsController = async (
       message: 'Domain analytics retrieved successfully',
     };
 
+    setRetentionHeader(res, retention);
+    // Next to the data, as in the other analytics answers
+    res.status(200).json({ ...response, retention });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const exportDomainAnalytics =
+  (format: DownloadFormat) =>
+  async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const { domain, total, rows, range, retention } = await domainService.getDomainClickExport(
+        getRequiredParam(req, 'id'),
+        getUserId(req),
+        parseDateRange(req)
+      );
+      setRetentionHeader(res, retention);
+      await sendDownload(
+        res,
+        {
+          filename: datedFilename(`analytics-${domain}`, format, total > MAX_EXPORT_EVENTS),
+          format,
+          total,
+          limit: MAX_EXPORT_EVENTS,
+        },
+        format === 'csv'
+          ? toAnalyticsCsvChunks(rows)
+          : toJsonChunks(rows, total, {
+              domain,
+              dateRange: { startDate: range.startDate ?? null, endDate: range.endDate ?? null },
+            })
+      );
+    } catch (error) {
+      next(error);
+    }
+  };
+
+/**
+ * Download the clicks on a domain's links, newest first
+ * GET /api/domains/:id/analytics/export/csv
+ */
+export const exportDomainAnalyticsCSVController = exportDomainAnalytics('csv');
+
+/**
+ * GET /api/domains/:id/analytics/export/json
+ */
+export const exportDomainAnalyticsJSONController = exportDomainAnalytics('json');
+
+/**
+ * Offer a verified domain to the account with an email address
+ * POST /api/domains/:id/transfer-offer
+ */
+export const offerTransferController = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> => {
+  try {
+    const domain = await domainService.offerTransfer(
+      getRequiredParam(req, 'id'),
+      getUserId(req),
+      req.body?.email
+    );
+    const response: ApiResponse = {
+      success: true,
+      data: { domain },
+      // The same whether or not the address has an account
+      message: `Transfer offered. If an account is registered with this email address, it can accept the domain within ${TRANSFER_OFFER_DAYS} days.`,
+    };
+    res.status(201).json(response);
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Withdraw the transfer offer of a domain
+ * DELETE /api/domains/:id/transfer-offer
+ */
+export const cancelTransferOfferController = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> => {
+  try {
+    const domain = await domainService.cancelTransferOffer(
+      getRequiredParam(req, 'id'),
+      getUserId(req)
+    );
+    const response: ApiResponse = {
+      success: true,
+      data: { domain },
+      message: 'Transfer offer cancelled',
+    };
+    res.status(200).json(response);
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * The open transfer offers made to the caller
+ * GET /api/domains/transfers/incoming
+ */
+export const getIncomingTransfersController = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> => {
+  try {
+    const response: ApiResponse = {
+      success: true,
+      data: await domainService.getIncomingTransfers(getUserId(req)),
+    };
+    res.status(200).json(response);
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Accept a transfer offer: the domain becomes the caller's
+ * POST /api/domains/transfers/:id/accept
+ */
+export const acceptTransferController = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> => {
+  try {
+    const accepted = await domainService.acceptTransfer(
+      getRequiredParam(req, 'id'),
+      getUserId(req)
+    );
+    const response: ApiResponse = {
+      success: true,
+      data: accepted,
+      message: 'Domain transferred to your account',
+    };
+    res.status(200).json(response);
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Decline a transfer offer
+ * POST /api/domains/transfers/:id/decline
+ */
+export const declineTransferController = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> => {
+  try {
+    await domainService.declineTransfer(getRequiredParam(req, 'id'), getUserId(req));
+    const response: ApiResponse = { success: true, message: 'Transfer offer declined' };
     res.status(200).json(response);
   } catch (error) {
     next(error);
@@ -662,12 +864,20 @@ export const checkDomainExpirationController = async (
     // Check expiration
     const expiration = await domainService.checkDomainExpiration(id);
 
+    // What is on record says when a certificate expires, not that it is a valid one
+    let message = 'Domain SSL certificate does not expire within 30 days';
+    if (expiration.daysUntilExpiration === null) {
+      message = NO_CERTIFICATE_ON_RECORD;
+    } else if (expiration.isExpired) {
+      message = 'Domain SSL certificate has expired';
+    } else if (expiration.isExpiring) {
+      message = 'Domain SSL certificate expires soon';
+    }
+
     const response: ApiResponse = {
       success: true,
       data: expiration,
-      message: expiration.isExpiring
-        ? `Domain SSL certificate ${expiration.isExpired ? 'has expired' : 'expires soon'}`
-        : 'Domain SSL certificate is valid',
+      message,
     };
 
     res.status(200).json(response);

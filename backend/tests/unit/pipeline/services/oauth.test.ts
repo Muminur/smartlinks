@@ -8,6 +8,7 @@ import { oauthService } from '../../../../src/services/oauth.service';
 import { authService } from '../../../../src/services/auth.service';
 import { websocketService } from '../../../../src/services/websocket.service';
 import { logger } from '../../../../src/utils/logger';
+import { systemSettings } from '../../../../src/services/systemSettings.service';
 import {
   googleAuthController,
   googleCallbackController,
@@ -151,6 +152,15 @@ describe('OAuth login', () => {
         data: { id: '1', email: 'x@example.com', name: 'X', verified_email: false },
       });
       expect(await callback('google', 'code=c')).toBe(`${CALLBACK}?error=email_not_verified`);
+    });
+
+    it('name closed registration, so the sign-in page can say why no account was created', async () => {
+      mockGoogle();
+      const settings = await systemSettings.get();
+      jest.spyOn(systemSettings, 'get').mockResolvedValue({ ...settings, registrationEnabled: false });
+
+      expect(await callback('google', 'code=c')).toBe(`${CALLBACK}?error=registration_closed`);
+      expect(await User.countDocuments({})).toBe(0);
     });
   });
 

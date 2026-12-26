@@ -14,6 +14,7 @@ import {
   ticketsQuerySchema,
 } from '../middleware/ticket.validation';
 import { validateRequest } from '../middleware/validateRequest';
+import { createRateLimitStore } from '../middleware/rateLimiter';
 
 const router = Router();
 
@@ -21,10 +22,11 @@ const router = Router();
  * Hourly limit per user. Placed after validation, so that correcting a rejected
  * form does not use up the allowance.
  */
-const hourlyLimiter = (max: number, code: string, message: string) =>
+const hourlyLimiter = (name: string, max: number, code: string, message: string) =>
   rateLimit({
     windowMs: 60 * 60 * 1000, // 1 hour
     max,
+    store: createRateLimitStore(name),
     keyGenerator: (req: Request) => `user:${(req as AuthRequest).user?.id}`,
     handler: (_req: Request, res: Response): void => {
       res.status(429).json({ success: false, error: { code, message } });
@@ -32,12 +34,14 @@ const hourlyLimiter = (max: number, code: string, message: string) =>
   });
 
 const createTicketLimiter = hourlyLimiter(
+  'ticket-create',
   5,
   'TICKET_LIMIT_EXCEEDED',
   'You can open up to 5 tickets per hour. Please try again later.'
 );
 
 const ticketResponseLimiter = hourlyLimiter(
+  'ticket-reply',
   20,
   'TICKET_RESPONSE_LIMIT_EXCEEDED',
   'You can send up to 20 replies per hour. Please try again later.'

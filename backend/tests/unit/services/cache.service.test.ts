@@ -1,3 +1,4 @@
+import { EventEmitter } from 'events';
 import { CacheService } from '../../../src/services/cache.service';
 import { logger } from '../../../src/utils/logger';
 
@@ -84,7 +85,8 @@ describe('CacheService', () => {
 
       expect(result).toBeNull();
       expect(CacheService.getMetrics().misses).toBe(1);
-      expect(logger.error).toHaveBeenCalled();
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(logger.error).not.toHaveBeenCalled();
     });
 
     it('should return null when Redis is not available', async () => {
@@ -149,7 +151,8 @@ describe('CacheService', () => {
 
       await CacheService.set('error-key', { data: 'test' }, 3600);
 
-      expect(logger.error).toHaveBeenCalled();
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(logger.error).not.toHaveBeenCalled();
     });
 
     it('should skip caching when Redis is not available', async () => {
@@ -186,7 +189,8 @@ describe('CacheService', () => {
 
       await CacheService.delete('error-key');
 
-      expect(logger.error).toHaveBeenCalled();
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(logger.error).not.toHaveBeenCalled();
     });
   });
 
@@ -440,12 +444,13 @@ describe('CacheService', () => {
       const result = await CacheService.getHotLinks();
 
       expect(result).toEqual([]);
-      expect(logger.error).toHaveBeenCalled();
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(logger.error).not.toHaveBeenCalled();
     });
   });
 
   describe('cacheAnalytics', () => {
-    it('should cache analytics data with default TTL', async () => {
+    it('keeps analytics for a minute by default', async () => {
       const analyticsData = { clicks: 100, visitors: 75 };
       mockRedis.setEx.mockResolvedValue('OK');
 
@@ -453,22 +458,30 @@ describe('CacheService', () => {
 
       expect(mockRedis.setEx).toHaveBeenCalledWith(
         'analytics:summary-key',
-        300,
+        60,
         JSON.stringify(analyticsData)
       );
     });
 
-    it('should cache analytics with custom TTL', async () => {
+    it('keeps analytics for a shorter time when asked to', async () => {
       const analyticsData = { clicks: 100 };
       mockRedis.setEx.mockResolvedValue('OK');
 
-      await CacheService.cacheAnalytics('custom-key', analyticsData, 600);
+      await CacheService.cacheAnalytics('custom-key', analyticsData, 20);
 
       expect(mockRedis.setEx).toHaveBeenCalledWith(
         'analytics:custom-key',
-        600,
+        20,
         JSON.stringify(analyticsData)
       );
+    });
+
+    it.each([61, 600, 3600])('never keeps analytics for longer than a minute (%i s asked)', async (ttl) => {
+      mockRedis.setEx.mockResolvedValue('OK');
+
+      await CacheService.cacheAnalytics('custom-key', { clicks: 100 }, ttl);
+
+      expect(mockRedis.setEx).toHaveBeenCalledWith('analytics:custom-key', 60, expect.any(String));
     });
   });
 
@@ -697,6 +710,257 @@ describe('CacheService', () => {
       expect(metrics.evictions).toBe(0);
       expect(metrics.staleFetches).toBe(0);
       expect(metrics.backgroundRefreshes).toBe(0);
+    });
+  });
+  describe('failures the cache recovers from', () => {
+    const SLUG = 'private-slug';
+    const USER_ID = '64f0c0ffee0000000000abcd';
+    const failure = () => new Error('Connection lost');
+
+    const failEveryCommand = () => {
+      for (const command of Object.values(mockRedis)) {
+        if (jest.isMockFunction(command)) command.mockRejectedValue(failure());
+      }
+    };
+
+    const operations: Array<[string, () => Promise<unknown>]> = [
+      ['get', () => CacheService.get(`auth:${USER_ID}`)],
+      ['set', () => CacheService.set(`auth:${USER_ID}`, { id: USER_ID }, 60)],
+      ['delete', () => CacheService.delete(`auth:${USER_ID}`)],
+      ['getCachedLink', () => CacheService.getCachedLink(SLUG)],
+      ['setCachedLink', () => CacheService.setCachedLink(SLUG, { slug: SLUG })],
+      ['invalidateLinkCache', () => CacheService.invalidateLinkCache(SLUG)],
+      ['invalidateLinkByIdCache', () => CacheService.invalidateLinkByIdCache(USER_ID)],
+      ['getUserLinksListKey', () => CacheService.getUserLinksListKey(USER_ID, { page: 1 })],
+      ['invalidateUserLinksCache', () => CacheService.invalidateUserLinksCache(USER_ID)],
+      ['trackHotLink', () => CacheService.trackHotLink(SLUG)],
+      ['getHotLinks', () => CacheService.getHotLinks()],
+      ['getUserAnalyticsKey', () => CacheService.getUserAnalyticsKey(USER_ID, 'user')],
+      ['invalidateUserAnalyticsCache', () => CacheService.invalidateUserAnalyticsCache(USER_ID)],
+      ['cacheAnalytics', () => CacheService.cacheAnalytics(`summary:${USER_ID}`, { clicks: 1 })],
+      ['getCachedAnalytics', () => CacheService.getCachedAnalytics(`summary:${USER_ID}`)],
+      ['clearAllCache', () => CacheService.clearAllCache()],
+      ['getCacheStats', () => CacheService.getCacheStats()],
+      ['incrementCachedClicks', () => CacheService.incrementCachedClicks(SLUG)],
+      ['getHotLinksAnalytics', () => CacheService.getHotLinksAnalytics()],
+      ['publishInvalidation', () => CacheService.publishInvalidation({ keys: [`link:${SLUG}`] })],
+    ];
+
+    it.each(operations)('%s logs one warning: no stack, no key', async (_name, operate) => {
+      failEveryCommand();
+
+      await expect(operate()).resolves.not.toThrow();
+
+      expect(logger.error).not.toHaveBeenCalled();
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      const args = (logger.warn as jest.Mock).mock.calls[0];
+      // An Error among the arguments would be printed with its stack
+      expect(args).toHaveLength(1);
+      expect(args[0]).toMatch(/^Cache .* failed/);
+      expect(args[0]).toContain('Connection lost');
+      expect(args[0]).not.toMatch(/\n|^\s+at /m);
+      expect(args[0]).not.toContain(SLUG);
+      expect(args[0]).not.toContain(USER_ID);
+    });
+
+    it('does not quote a cached value that cannot be parsed', async () => {
+      // Node quotes the start of the text in the message of the parse error
+      mockRedis.get.mockResolvedValue('secret-token-abc {"originalUrl":"https://secret.example.com/"}');
+
+      expect(await CacheService.getCachedLink(SLUG)).toBeNull();
+      expect(await CacheService.get(`auth:${USER_ID}`)).toBeNull();
+      expect(await CacheService.getCachedAnalytics('summary:1')).toBeNull();
+
+      expect(logger.error).not.toHaveBeenCalled();
+      expect(logger.warn).toHaveBeenCalledTimes(3);
+      expect(JSON.stringify((logger.warn as jest.Mock).mock.calls)).not.toMatch(/secret|token|originalUrl/);
+    });
+
+    it('logs a failed background refresh as one warning without the key', async () => {
+      const now = Date.now();
+      mockRedis.get.mockResolvedValue(
+        JSON.stringify({ data: 'stale', cachedAt: now - 2000, softTTL: now - 1000, hardTTL: now + 60000 })
+      );
+      const fetcher = jest.fn().mockRejectedValue(new Error('Database unavailable'));
+
+      expect(await CacheService.getCachedWithSWR(`list:${USER_ID}`, fetcher, 60)).toBe('stale');
+      await new Promise((resolve) => setImmediate(resolve));
+
+      expect(logger.error).not.toHaveBeenCalled();
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      const args = (logger.warn as jest.Mock).mock.calls[0];
+      expect(args).toHaveLength(1);
+      expect(args[0]).toContain('Database unavailable');
+      expect(args[0]).not.toContain(USER_ID);
+    });
+
+    it('keeps a long or multi-line reason to one short line', async () => {
+      mockRedis.get.mockRejectedValue(new Error(`first line\nsecond line ${'x'.repeat(1000)}`));
+
+      await CacheService.get('key');
+
+      const [line] = (logger.warn as jest.Mock).mock.calls[0];
+      expect(line).not.toMatch(/\n/);
+      expect(line.length).toBeLessThan(300);
+    });
+  });
+
+  describe('connections for invalidation between nodes', () => {
+    const CHANNEL = 'cache:invalidation';
+
+    /** One of the two extra connections, which connects at once unless told otherwise */
+    const createPubSubClient = () => {
+      const client: any = Object.assign(new EventEmitter(), {
+        isOpen: false,
+        isReady: false,
+        connect: jest.fn(async () => {
+          client.isOpen = true;
+          client.isReady = true;
+        }),
+        subscribe: jest.fn(async () => undefined),
+        unsubscribe: jest.fn(async () => undefined),
+        publish: jest.fn(async () => 1),
+        quit: jest.fn(async () => {
+          client.isOpen = false;
+          client.isReady = false;
+        }),
+        destroy: jest.fn(() => {
+          client.isOpen = false;
+          client.isReady = false;
+        }),
+      });
+      return client;
+    };
+    /** A connection attempt that goes on, as it does while Redis accepts no more clients */
+    const neverConnects = (client: any): void =>
+      client.connect.mockImplementation(() => {
+        client.isOpen = true;
+        return new Promise(() => undefined);
+      });
+
+    let subscriber: ReturnType<typeof createPubSubClient>;
+    let publisher: ReturnType<typeof createPubSubClient>;
+
+    beforeEach(() => {
+      subscriber = createPubSubClient();
+      publisher = createPubSubClient();
+      mockRedis.duplicate.mockReturnValueOnce(subscriber).mockReturnValueOnce(publisher);
+    });
+
+    afterEach(async () => {
+      jest.useRealTimers();
+      await CacheService.disconnectPubSub();
+    });
+
+    it('listen on the channel and publish to it', async () => {
+      await CacheService.initPubSub();
+      await CacheService.publishInvalidation({ keys: ['link:abc123'] });
+
+      expect(subscriber.subscribe).toHaveBeenCalledWith(CHANNEL, expect.any(Function));
+      expect(publisher.publish).toHaveBeenCalledWith(CHANNEL, '{"keys":["link:abc123"]}');
+      expect(mockRedis.del).not.toHaveBeenCalled();
+      expect(logger.warn).not.toHaveBeenCalled();
+    });
+
+    it('do not stop the process when Redis goes away: their errors have a listener', async () => {
+      await CacheService.initPubSub();
+
+      for (const client of [subscriber, publisher]) {
+        expect(() => client.emit('error', new Error('Socket closed unexpectedly'))).not.toThrow();
+      }
+      expect(logger.warn).not.toHaveBeenCalled();
+      expect(logger.error).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['the subscriber', () => neverConnects(subscriber)],
+      ['the publisher', () => neverConnects(publisher)],
+      ['the subscription', () => subscriber.subscribe.mockImplementation(() => new Promise(() => undefined))],
+    ])('hold up the start for 5 s at most when %s gets no answer', async (_what, arrange) => {
+      arrange();
+      jest.useFakeTimers();
+      let isStarted = false;
+      const start = CacheService.initPubSub().then(() => {
+        isStarted = true;
+      });
+
+      await jest.advanceTimersByTimeAsync(4900);
+      expect(isStarted).toBe(false);
+      await jest.advanceTimersByTimeAsync(200);
+      await start;
+
+      // Neither goes on trying in the background
+      expect(subscriber.isOpen).toBe(false);
+      expect(publisher.isOpen).toBe(false);
+      expect((logger.warn as jest.Mock).mock.calls).toEqual([
+        ['Cache pub/sub start failed, continuing without it: Error: no answer within 5 s'],
+      ]);
+      expect(jest.getTimerCount()).toBe(0);
+
+      mockRedis.del.mockResolvedValue(1);
+      await CacheService.publishInvalidation({ keys: ['link:abc123'] });
+      expect(mockRedis.del).toHaveBeenCalledWith(['link:abc123']);
+    });
+
+    it('leave no timer behind after a start that went well', async () => {
+      jest.useFakeTimers();
+
+      await CacheService.initPubSub();
+
+      expect(jest.getTimerCount()).toBe(0);
+    });
+
+    it.each([
+      ['the subscriber', () => (subscriber.isReady = false)],
+      ['the publisher', () => (publisher.isReady = false)],
+    ])('are not used while %s is reconnecting: the entry is removed directly', async (_what, disconnect) => {
+      await CacheService.initPubSub();
+      disconnect();
+      mockRedis.del.mockResolvedValue(1);
+
+      await CacheService.publishInvalidation({ keys: ['link:abc123'] });
+
+      expect(publisher.publish).not.toHaveBeenCalled();
+      expect(mockRedis.del).toHaveBeenCalledWith(['link:abc123']);
+    });
+
+    it('are closed in turn when the server shuts down', async () => {
+      await CacheService.initPubSub();
+
+      await CacheService.disconnectPubSub();
+
+      expect(subscriber.unsubscribe).toHaveBeenCalledWith(CHANNEL);
+      expect(subscriber.quit).toHaveBeenCalledTimes(1);
+      expect(publisher.quit).toHaveBeenCalledTimes(1);
+      expect(subscriber.destroy).not.toHaveBeenCalled();
+      expect(publisher.destroy).not.toHaveBeenCalled();
+      expect(logger.warn).not.toHaveBeenCalled();
+    });
+
+    it('are dropped when the server shuts down while they are reconnecting', async () => {
+      await CacheService.initPubSub();
+      subscriber.isReady = false;
+      publisher.isReady = false;
+
+      await CacheService.disconnectPubSub();
+
+      expect(subscriber.destroy).toHaveBeenCalledTimes(1);
+      expect(publisher.destroy).toHaveBeenCalledTimes(1);
+      expect(subscriber.unsubscribe).not.toHaveBeenCalled();
+      expect(subscriber.quit).not.toHaveBeenCalled();
+      expect(publisher.quit).not.toHaveBeenCalled();
+      expect(logger.warn).not.toHaveBeenCalled();
+    });
+
+    it('can be started again after a shutdown', async () => {
+      await CacheService.initPubSub();
+      await CacheService.disconnectPubSub();
+      const [second, third] = [createPubSubClient(), createPubSubClient()];
+      mockRedis.duplicate.mockReturnValueOnce(second).mockReturnValueOnce(third);
+
+      await CacheService.initPubSub();
+
+      expect(second.subscribe).toHaveBeenCalledWith(CHANNEL, expect.any(Function));
     });
   });
 });

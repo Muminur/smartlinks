@@ -54,6 +54,7 @@ const SIGN_IN_ERROR_CODES = [
   'INVALID_STATE',
   'EMAIL_NOT_VERIFIED',
   'ACCOUNT_BANNED',
+  'REGISTRATION_CLOSED',
 ];
 
 const signInError = (code: string, message: string): UnauthorizedError => {

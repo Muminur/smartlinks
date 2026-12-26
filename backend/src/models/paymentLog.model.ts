@@ -38,6 +38,7 @@ export interface IPaymentLog {
   userId?: Types.ObjectId;
   action: PaymentLogAction;
   details: Record<string, unknown>;
+  /** Hash of the address the request came from (hashIp), not the address */
   ipAddress?: string;
   userAgent?: string;
   timestamp: Date;

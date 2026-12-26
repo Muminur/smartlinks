@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
-import Folder from '../models/folder.model';
+import Folder, { IFolderDocument } from '../models/folder.model';
 import Link from '../models/link.model';
 import { ApiResponse } from '../types';
 import { AuthRequest } from '../middleware/auth.middleware';
@@ -20,6 +20,34 @@ const assertFolderId = (id: unknown, message = 'Invalid folder ID'): void => {
 const assertFolderName = (name: unknown): void => {
   if (name !== undefined && typeof name !== 'string') {
     throw new ValidationError('Folder name must be a string');
+  }
+};
+
+/**
+ * Refuses `parent` as the new parent of `folder` when it is the folder itself or one of
+ * its subfolders, at any depth: the folder would end up below itself. The IDs compared
+ * are those of the stored folders: in a request, one ID can be written in upper or lower case.
+ */
+const assertNotBelowItself = async (
+  folder: IFolderDocument,
+  parent: IFolderDocument,
+  userId: string
+): Promise<void> => {
+  const folderId = String(folder._id);
+  if (String(parent._id) === folderId) {
+    throw new ValidationError('A folder cannot be its own parent');
+  }
+
+  // Walk up from the parent. `seen` ends the walk if the stored tree has a loop already.
+  const seen = new Set<string>();
+  let ancestorId: mongoose.Types.ObjectId | null | undefined = parent.parentId;
+  while (ancestorId && !seen.has(String(ancestorId))) {
+    if (String(ancestorId) === folderId) {
+      throw new ValidationError('A folder cannot be moved into one of its own subfolders');
+    }
+    seen.add(String(ancestorId));
+    const ancestor: IFolderDocument | null = await Folder.findOne({ _id: ancestorId, userId });
+    ancestorId = ancestor?.parentId;
   }
 };
 
@@ -245,6 +273,7 @@ export const updateFolderController = async (
       if (!parentFolder) {
         throw new NotFoundError('Parent folder not found');
       }
+      await assertNotBelowItself(folder, parentFolder, userId);
     }
 
     // Update fields
@@ -307,6 +336,10 @@ export const deleteFolderController = async (
       const targetFolder = await Folder.findOne({ _id: moveLinksTo, userId });
       if (!targetFolder) {
         throw new NotFoundError('Target folder not found');
+      }
+      // The links would be left pointing at a folder that no longer exists
+      if (String(targetFolder._id) === String(folder._id)) {
+        throw new ValidationError('Links cannot be moved to the folder that is being deleted');
       }
       await Link.updateMany({ folderId: id }, { folderId: moveLinksTo });
     } else {
@@ -441,9 +474,10 @@ export const moveLinksToFolderController = async (
       folderId = folder._id as mongoose.Types.ObjectId;
     }
 
-    // Update links
+    // Update links. Those that are there already do not move: they are neither changed
+    // nor counted. `$ne: null` leaves out the links without a folder, stored or not.
     const result = await Link.updateMany(
-      { _id: { $in: linkIds }, userId },
+      { _id: { $in: linkIds }, userId, folderId: { $ne: folderId } },
       { folderId }
     );
     await CacheService.invalidateUserLinksCache(userId);

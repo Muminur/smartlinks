@@ -13,6 +13,7 @@ import * as dns from 'dns/promises';
 import axios from 'axios';
 import * as tls from 'tls';
 import { Types } from 'mongoose';
+import { getPlanLimits } from '../../../src/services/planSeed.service';
 
 // Mock all dependencies
 jest.mock('../../../src/models/domain.model');
@@ -23,9 +24,31 @@ jest.mock('dns/promises');
 jest.mock('axios');
 jest.mock('tls');
 
+/** A query that can be narrowed with select() and lean() and resolves to `result` */
+const query = <T>(result: T) => ({ select: () => ({ lean: () => Promise.resolve(result) }) });
+
+/** What the clicks aggregation answers for the given clicks per link */
+const clickFacets = (links: Array<{ _id: Types.ObjectId; clicks: number }>, visitors: number) => ({
+  option: () =>
+    Promise.resolve([
+      {
+        visitors: [{ count: visitors }],
+        links: links.map(({ _id, clicks }) => ({ _id, count: clicks })),
+        days: [],
+        referrers: [],
+        countries: [],
+      },
+    ]),
+});
+
 describe('DomainService', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    // An account without domains, and hostnames nobody has claimed
+    (Domain.find as jest.Mock).mockReturnValue(query([]));
+    (Domain.countDocuments as jest.Mock).mockResolvedValue(0);
+    (Domain.exists as jest.Mock).mockResolvedValue(null);
+    (Domain.deleteMany as jest.Mock).mockResolvedValue({ deletedCount: 0 });
   });
 
   describe('addDomain', () => {
@@ -61,7 +84,7 @@ describe('DomainService', () => {
       expect(result.domain).toBe('example.com');
       expect(result.isVerified).toBe(false);
       expect(User.findById).toHaveBeenCalledWith(userId);
-      expect(Domain.findByDomain).toHaveBeenCalledWith('example.com');
+      expect(Domain.find).toHaveBeenCalledWith(expect.objectContaining({ domain: 'example.com' }));
     });
 
     it('should generate verification token', async () => {
@@ -123,6 +146,7 @@ describe('DomainService', () => {
         plan: { type: 'business' },
       };
 
+      // Verified by another account
       const existingDomain = {
         _id: new Types.ObjectId(),
         domain: 'duplicate.com',
@@ -130,11 +154,22 @@ describe('DomainService', () => {
       };
 
       (User.findById as jest.Mock).mockResolvedValue(mockUser);
-      (Domain.findByDomain as jest.Mock).mockResolvedValue(existingDomain);
+      (Domain.find as jest.Mock).mockReturnValue(query([existingDomain]));
 
       await expect(
         domainService.addDomain(userId, { domain: 'duplicate.com' })
       ).rejects.toThrow(ConflictError);
+      expect(Domain.create).not.toHaveBeenCalled();
+    });
+
+    it('should reject a domain the user has added already', async () => {
+      const userId = new Types.ObjectId().toString();
+      (User.findById as jest.Mock).mockResolvedValue({ _id: userId, plan: { type: 'business' } });
+      (Domain.find as jest.Mock).mockReturnValue(query([{ userId: new Types.ObjectId(userId) }]));
+
+      await expect(
+        domainService.addDomain(userId, { domain: 'duplicate.com' })
+      ).rejects.toMatchObject({ statusCode: 409, code: 'DOMAIN_ALREADY_ADDED' });
     });
 
     it('should reject if user is on free plan', async () => {
@@ -151,18 +186,20 @@ describe('DomainService', () => {
       ).rejects.toThrow(ForbiddenError);
     });
 
-    it('should reject if user is on pro plan', async () => {
+    it('should reject when all domains of the plan are in use', async () => {
       const userId = new Types.ObjectId().toString();
       const mockUser = {
         _id: userId,
-        plan: { type: 'pro' },
+        plan: { type: 'business' },
       };
 
       (User.findById as jest.Mock).mockResolvedValue(mockUser);
+      (Domain.countDocuments as jest.Mock).mockResolvedValue(getPlanLimits('business').customDomains);
 
       await expect(
         domainService.addDomain(userId, { domain: 'example.com' })
-      ).rejects.toThrow(ForbiddenError);
+      ).rejects.toMatchObject({ statusCode: 403, code: 'DOMAIN_LIMIT_REACHED' });
+      expect(Domain.create).not.toHaveBeenCalled();
     });
 
     it('should throw NotFoundError if user does not exist', async () => {
@@ -321,6 +358,13 @@ describe('DomainService', () => {
   });
 
   describe('checkSSL', () => {
+    beforeEach(() => {
+      // The module is mocked; names are judged by the real rules all the same
+      (tls.checkServerIdentity as jest.Mock).mockImplementation(
+        jest.requireActual('tls').checkServerIdentity
+      );
+    });
+
     it('should detect valid SSL certificate', async () => {
       const futureDate = new Date();
       futureDate.setFullYear(futureDate.getFullYear() + 1);
@@ -335,6 +379,8 @@ describe('DomainService', () => {
       let mockSocket: any;
       (tls.connect as jest.Mock).mockImplementation((_options, callback) => {
         mockSocket = {
+          // As the TLS library reports a certificate it accepts
+          authorized: true,
           getPeerCertificate: jest.fn().mockReturnValue(mockCert),
           destroy: jest.fn(),
           on: jest.fn(),
@@ -348,6 +394,41 @@ describe('DomainService', () => {
 
       expect(result.valid).toBe(true);
       expect(result.expired).toBe(false);
+      expect(result.checks).toEqual({ withinDates: true, matchesHostname: true, trusted: true });
+
+      // The same certificate does not make another hostname valid
+      const other = await domainService.validateSSLCertificate('other.example.org');
+      expect(other.valid).toBe(false);
+      expect(other.checks).toEqual({ withinDates: true, matchesHostname: false, trusted: true });
+    });
+
+    it('should not call a certificate valid that the TLS library does not accept', async () => {
+      const futureDate = new Date();
+      futureDate.setFullYear(futureDate.getFullYear() + 1);
+      const mockCert = {
+        issuer: { CN: 'Private CA', O: 'Private' },
+        subject: { CN: 'example.com' },
+        valid_from: new Date(Date.now() - 1000).toISOString(),
+        valid_to: futureDate.toISOString(),
+      };
+
+      (tls.connect as jest.Mock).mockImplementation((_options, callback) => {
+        const mockSocket = {
+          authorized: false,
+          authorizationError: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+          getPeerCertificate: jest.fn().mockReturnValue(mockCert),
+          destroy: jest.fn(),
+          on: jest.fn(),
+          setTimeout: jest.fn(),
+        };
+        setImmediate(() => callback());
+        return mockSocket;
+      });
+
+      const result = await domainService.validateSSLCertificate('example.com');
+
+      expect(result.valid).toBe(false);
+      expect(result.checks).toEqual({ withinDates: true, matchesHostname: true, trusted: false });
     });
 
     it('should detect expired SSL certificate', async () => {
@@ -425,6 +506,11 @@ describe('DomainService', () => {
   });
 
   describe('getDomainAnalytics', () => {
+    beforeEach(() => {
+      // The owner's plan decides how far back the clicks are counted
+      (User.findById as jest.Mock).mockReturnValue(query({ plan: { type: 'business' } }));
+    });
+
     it('should return click stats for domain', async () => {
       const userId = new Types.ObjectId().toString();
       const domainId = new Types.ObjectId().toString();
@@ -440,27 +526,28 @@ describe('DomainService', () => {
         { _id: new Types.ObjectId(), slug: 'xyz', domain: 'analytics.com' },
       ];
 
-      const mockAnalytics = [
-        { linkId: mockLinks[0]._id, timestamp: new Date(), ip: '192.168.1.1' },
-        { linkId: mockLinks[0]._id, timestamp: new Date(), ip: '192.168.1.2' },
-        { linkId: mockLinks[1]._id, timestamp: new Date(), ip: '192.168.1.1' },
-      ];
-
-      const mockAggregateResult = [
-        { _id: mockLinks[0]._id, totalClicks: 2, uniqueVisitors: ['192.168.1.1', '192.168.1.2'] },
-        { _id: mockLinks[1]._id, totalClicks: 1, uniqueVisitors: ['192.168.1.1'] },
-      ];
-
       (Domain.findById as jest.Mock).mockResolvedValue(mockDomain);
-      (Link.find as jest.Mock).mockResolvedValue(mockLinks);
-      (Analytics.aggregate as jest.Mock).mockResolvedValue(mockAggregateResult);
-      (Analytics.find as jest.Mock).mockResolvedValue(mockAnalytics);
+      (Link.find as jest.Mock).mockReturnValue(query(mockLinks));
+      (Analytics.aggregate as jest.Mock).mockReturnValue(
+        clickFacets(
+          [
+            { _id: mockLinks[0]._id, clicks: 2 },
+            { _id: mockLinks[1]._id, clicks: 1 },
+          ],
+          2
+        )
+      );
 
       const result = await domainService.getDomainAnalytics(domainId, userId);
 
       expect(result.totalClicks).toBe(3);
       expect(result.uniqueVisitors).toBe(2);
       expect(result.topLinks).toHaveLength(2);
+
+      // No older click than the plan includes is counted
+      expect(result.retention).toMatchObject({ days: 365, limited: true });
+      const [{ $match }] = (Analytics.aggregate as jest.Mock).mock.calls[0][0];
+      expect($match.timestamp).toEqual({ $gte: result.retention.earliestDate });
     });
 
     it('should return top links for domain', async () => {
@@ -481,15 +568,17 @@ describe('DomainService', () => {
         { _id: link2Id, slug: 'less', domain: 'top.com' },
       ];
 
-      const mockAggregateResult = [
-        { _id: link1Id, totalClicks: 100, uniqueVisitors: ['ip1'] },
-        { _id: link2Id, totalClicks: 50, uniqueVisitors: ['ip2'] },
-      ];
-
       (Domain.findById as jest.Mock).mockResolvedValue(mockDomain);
-      (Link.find as jest.Mock).mockResolvedValue(mockLinks);
-      (Analytics.aggregate as jest.Mock).mockResolvedValue(mockAggregateResult);
-      (Analytics.find as jest.Mock).mockResolvedValue([]);
+      (Link.find as jest.Mock).mockReturnValue(query(mockLinks));
+      (Analytics.aggregate as jest.Mock).mockReturnValue(
+        clickFacets(
+          [
+            { _id: link1Id, clicks: 100 },
+            { _id: link2Id, clicks: 50 },
+          ],
+          2
+        )
+      );
 
       const result = await domainService.getDomainAnalytics(domainId, userId);
 
@@ -510,13 +599,14 @@ describe('DomainService', () => {
       };
 
       (Domain.findById as jest.Mock).mockResolvedValue(mockDomain);
-      (Link.find as jest.Mock).mockResolvedValue([]);
+      (Link.find as jest.Mock).mockReturnValue(query([]));
 
       const result = await domainService.getDomainAnalytics(domainId, userId);
 
       expect(result.totalClicks).toBe(0);
       expect(result.uniqueVisitors).toBe(0);
       expect(result.topLinks).toHaveLength(0);
+      expect(Analytics.aggregate).not.toHaveBeenCalled();
     });
   });
 

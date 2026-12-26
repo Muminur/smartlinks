@@ -7,6 +7,7 @@ import { hashIp } from '../utils/analytics.utils';
 import { ForbiddenError } from '../utils/errorHandler';
 import { logger } from '../utils/logger';
 import { AuthRequest } from './auth.middleware';
+import { createRateLimitStore } from './rateLimiter';
 
 /**
  * Redirect targets must stay on our own frontend (no open redirects)
@@ -90,6 +91,7 @@ export const paymentStatsQuerySchema = Joi.object({
  * Must be used after authenticateToken middleware.
  */
 export const gatewayLimiter = rateLimit({
+  store: createRateLimitStore('payment-gateway'),
   windowMs: 15 * 60 * 1000,
   max: 20,
   keyGenerator: (req: Request): string => (req as AuthRequest).user?.id || 'anonymous',

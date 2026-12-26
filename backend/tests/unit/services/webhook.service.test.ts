@@ -197,6 +197,8 @@ describe('WebhookService', () => {
 
     it('should retry on failure', async () => {
       jest.useFakeTimers();
+      // A retry is sent by the webhook as stored by then
+      const reload = jest.spyOn(Webhook, 'findOne').mockResolvedValue(mockWebhook);
 
       mockedAxios.post
         .mockRejectedValueOnce(new Error('Network error'))
@@ -225,6 +227,7 @@ describe('WebhookService', () => {
 
       // Should have attempted second call
       expect(mockedAxios.post).toHaveBeenCalledTimes(2);
+      expect(reload).toHaveBeenCalledWith({ _id: mockWebhook._id, isActive: true });
 
       jest.useRealTimers();
     });
@@ -596,6 +599,7 @@ describe('WebhookService', () => {
 
     it('should stop retrying after max retries', async () => {
       jest.useFakeTimers();
+      jest.spyOn(Webhook, 'findOne').mockResolvedValue(mockWebhook);
 
       mockedAxios.post.mockRejectedValue(new Error('Persistent failure'));
 

@@ -1,7 +1,8 @@
 import { Request, Response, NextFunction } from 'express';
-import { analyticsService } from '../services/analytics.service';
+import { analyticsService, TRENDING_PERIOD_DAYS } from '../services/analytics.service';
 import { ApiResponse } from '../types';
 import { AuthRequest } from '../middleware/auth.middleware';
+import { limitHistory, withinRetention } from '../middleware/userAnalytics.validation';
 import { ValidationError } from '../utils/errorHandler';
 import { getRequiredParam } from '../utils/requestParams';
 
@@ -492,7 +493,7 @@ export const getUserAnalyticsController = async (
     }
 
     // Get user analytics
-    const userAnalytics = await analyticsService.getUserAnalytics(userId);
+    const userAnalytics = await analyticsService.getUserAnalytics(userId, limitHistory(res));
 
     const response: ApiResponse = {
       success: true,
@@ -766,12 +767,15 @@ export const getTrendingLinksController = async (
       throw new ValidationError('Limit must be between 1 and 50');
     }
 
+    // Growth is measured against the period before this one, as far as the plan reaches
+    const trendingPeriod = period as keyof typeof TRENDING_PERIOD_DAYS;
+    const comparedDays = 2 * TRENDING_PERIOD_DAYS[trendingPeriod];
+    const wanted = new Date(Date.now() - comparedDays * 24 * 60 * 60 * 1000);
+    const start = limitHistory(res, wanted);
+    const since = start === wanted ? undefined : start;
+
     // Get trending links
-    const trending = await analyticsService.getTrendingLinks(
-      userId,
-      period as 'day' | 'week' | 'month',
-      limitNum
-    );
+    const trending = await analyticsService.getTrendingLinks(userId, trendingPeriod, limitNum, since);
 
     const response: ApiResponse = {
       success: true,
@@ -819,7 +823,7 @@ export const getPerformanceMetricsController = async (
     const linkId = getRequiredParam(req, 'linkId');
 
     // Get performance metrics
-    const metrics = await analyticsService.getPerformanceMetrics(linkId, userId);
+    const metrics = await analyticsService.getPerformanceMetrics(linkId, userId, limitHistory(res));
 
     const response: ApiResponse = {
       success: true,
@@ -898,6 +902,12 @@ export const generateCustomReportController = async (
       }
     }
 
+    // Without a start date the report covers all the history that the plan includes
+    Object.assign(
+      config,
+      withinRetention(res, { startDate: config.startDate, endDate: config.endDate })
+    );
+
     // Generate custom report
     const report = await analyticsService.generateCustomReport(userId, config);
 
@@ -942,7 +952,7 @@ export const getAnalyticsAlertsController = async (
     }
 
     // Get analytics alerts
-    const alerts = await analyticsService.getAnalyticsAlerts(userId);
+    const alerts = await analyticsService.getAnalyticsAlerts(userId, limitHistory(res));
 
     const response: ApiResponse = {
       success: true,

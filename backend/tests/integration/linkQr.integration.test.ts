@@ -6,12 +6,14 @@ import * as redis from '../../src/config/redis';
 import Link from '../../src/models/link.model';
 import User from '../../src/models/user.model';
 import { authService } from '../../src/services/auth.service';
+import * as planTable from '../../src/services/planSeed.service';
 import { clearDatabase } from '../helpers/db.helper';
 import { createFakeRedis } from '../unit/hardening/helpers';
 
 const ENV_KEYS = ['QR_CODE_ENABLED', 'ENABLE_QR_CODES'];
 const originalEnv = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
 const PNG_SIGNATURE = '89504e470d0a1a0a';
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 let sequence = 0;
 
@@ -23,16 +25,23 @@ const createUser = async (plan: string) => {
   return { id: String(user._id), auth: `Bearer ${tokens.accessToken}` };
 };
 
-const changePlan = (userId: string, plan: string) =>
-  User.updateOne({ _id: userId }, { 'plan.type': plan });
-
-const shorten = async (auth: string): Promise<string> => {
+const shorten = async (auth: string): Promise<{ _id: string; qrCode?: string }> => {
   const res = await request(app)
     .post('/api/links/shorten')
     .set('Authorization', auth)
     .send({ originalUrl: `https://example.com/${++sequence}` })
     .expect(201);
-  return res.body.data.link._id;
+  return res.body.data.link;
+};
+
+/** A link as it was created while QR codes were switched off or not part of the plan */
+const shortenWithoutQr = async (auth: string): Promise<string> => {
+  process.env.QR_CODE_ENABLED = 'false';
+  try {
+    return (await shorten(auth))._id;
+  } finally {
+    process.env.QR_CODE_ENABLED = 'true';
+  }
 };
 
 const getQr = (linkId: string, auth: string, query: Record<string, unknown> = {}) =>
@@ -40,7 +49,7 @@ const getQr = (linkId: string, auth: string, query: Record<string, unknown> = {}
 
 const storedQr = async (linkId: string) => (await Link.findById(linkId).lean())?.qrCode;
 
-describe('GET /api/links/:id/qr', () => {
+describe('QR codes', () => {
   beforeEach(async () => {
     await clearDatabase();
     delete process.env.ENABLE_QR_CODES;
@@ -57,25 +66,70 @@ describe('GET /api/links/:id/qr', () => {
     await clearDatabase();
   });
 
-  it('asks owners on the free plan to upgrade', async () => {
+  it.each(['free', 'pro', 'business', 'enterprise'])(
+    'come with every link of a signed-in user on the %s plan, and from every QR endpoint',
+    async (plan) => {
+      const { auth } = await createUser(plan);
+
+      const link = await shorten(auth);
+      expect(link.qrCode).toMatch(/^data:image\/png;base64,/);
+      expect(await storedQr(link._id)).toBe(link.qrCode);
+
+      const png = await getQr(link._id, auth).expect(200).expect('Content-Type', /image\/png/);
+      expect((png.body as Buffer).subarray(0, 8).toString('hex')).toBe(PNG_SIGNATURE);
+      const base64 = await getQr(link._id, auth, { format: 'base64' }).expect(200);
+      expect(base64.body.data.qrCode).toBe(link.qrCode);
+
+      await request(app)
+        .get(`/api/qr/links/${link._id}`)
+        .set('Authorization', auth)
+        .expect(200)
+        .expect('Content-Type', /image\/png/);
+      await request(app)
+        .post('/api/qr/generate')
+        .set('Authorization', auth)
+        .send({ url: 'https://example.com/anything' })
+        .expect(200)
+        .expect('Content-Type', /image\/png/);
+    }
+  );
+
+  it('are on when the installation does not set the switch at all', async () => {
+    delete process.env.QR_CODE_ENABLED;
+    delete process.env.ENABLE_QR_CODES;
     const { auth } = await createUser('free');
-    const linkId = await shorten(auth);
 
-    const res = await getQr(linkId, auth).expect(403);
+    const link = await shorten(auth);
 
-    expect(res.body.error.code).toBe('QR_NOT_AVAILABLE');
-    expect(res.body.error.message).toMatch(/upgrade/);
-    expect(await storedQr(linkId)).toBeFalsy();
+    expect(link.qrCode).toMatch(/^data:image\/png;base64,/);
+    await getQr(link._id, auth).expect(200).expect('Content-Type', /image\/png/);
+    await request(app)
+      .post('/api/qr/generate')
+      .set('Authorization', auth)
+      .send({ url: 'https://example.com/anything' })
+      .expect(200);
+  });
+
+  it('are not stored with a link that is shortened without an account', async () => {
+    const draw = jest.spyOn(QRCode, 'toDataURL');
+
+    const res = await request(app)
+      .post('/api/links/public/shorten')
+      .send({ originalUrl: `https://example.com/${++sequence}` })
+      .expect(201);
+
+    expect(res.body.data.link.qrCode).toBeFalsy();
+    expect(await storedQr(res.body.data.link._id)).toBeFalsy();
+    expect(draw).not.toHaveBeenCalled();
   });
 
   it.each([['without Redis', false], ['with Redis', true]])(
-    'serves and stores a code for a link made before the upgrade, %s',
+    'are drawn and stored on first request for a link that has none, %s',
     async (_name, withRedis) => {
       if (withRedis) (redis.getRedisClient as jest.Mock).mockReturnValue(createFakeRedis());
-      const { id, auth } = await createUser('free');
-      const linkId = await shorten(auth);
-      await getQr(linkId, auth).expect(403);
-      await changePlan(id, 'pro');
+      const { auth } = await createUser('free');
+      const linkId = await shortenWithoutQr(auth);
+      expect(await storedQr(linkId)).toBeFalsy();
       const { updatedAt } = (await Link.findById(linkId).lean())!;
 
       const png = await getQr(linkId, auth).expect(200).expect('Content-Type', /image\/png/);
@@ -96,10 +150,9 @@ describe('GET /api/links/:id/qr', () => {
     }
   );
 
-  it('stores one code when the first requests are concurrent', async () => {
-    const { id, auth } = await createUser('free');
-    const linkId = await shorten(auth);
-    await changePlan(id, 'pro');
+  it('are stored once when the first requests are concurrent', async () => {
+    const { auth } = await createUser('free');
+    const linkId = await shortenWithoutQr(auth);
     // Every drawing is different, so that a lost race would show
     let drawings = 0;
     jest.spyOn(QRCode, 'toDataURL').mockImplementation((async () => {
@@ -119,47 +172,88 @@ describe('GET /api/links/:id/qr', () => {
     expect(new Set(responses.map((res) => res.body.data.qrCode))).toEqual(new Set([stored]));
   });
 
-  it('stops serving stored codes after a downgrade, and resumes after an upgrade', async () => {
+  it('stay available when a paid plan has ended', async () => {
     const { id, auth } = await createUser('pro');
-    const linkId = await shorten(auth);
-    const stored = await storedQr(linkId);
-    expect(stored).toBeTruthy();
-    await getQr(linkId, auth).expect(200);
+    const link = await shorten(auth);
 
-    await changePlan(id, 'free');
-    const res = await getQr(linkId, auth).expect(403);
-    expect(res.body.error.code).toBe('QR_NOT_AVAILABLE');
-    expect(await storedQr(linkId)).toBe(stored);
+    await User.updateOne(
+      { _id: id },
+      { 'plan.endDate': new Date(Date.now() - DAY_MS), 'plan.autoRenew': false }
+    );
+    await getQr(link._id, auth).expect(200);
 
-    await changePlan(id, 'pro');
-    await getQr(linkId, auth).expect(200);
+    await User.updateOne({ _id: id }, { 'plan.type': 'free', 'plan.endDate': null });
+    const base64 = await getQr(link._id, auth, { format: 'base64' }).expect(200);
+    expect(base64.body.data.qrCode).toBe(link.qrCode);
   });
 
-  it('answers 503 like /api/qr while QR codes are switched off', async () => {
+  it('follow the plan table: a plan without them is refused everywhere', async () => {
     const { auth } = await createUser('pro');
-    const linkId = await shorten(auth);
+    const withCode = await shorten(auth);
+    const { getEffectivePlan } = planTable;
+    jest.spyOn(planTable, 'getEffectivePlan').mockImplementation((user, now) => {
+      const plan = getEffectivePlan(user, now);
+      return { ...plan, limits: { ...plan.limits, qrCode: false } };
+    });
+
+    const refusals = [
+      await getQr(withCode._id, auth),
+      await request(app).get(`/api/qr/links/${withCode._id}`).set('Authorization', auth),
+      await request(app)
+        .post('/api/qr/generate')
+        .set('Authorization', auth)
+        .send({ url: 'https://example.com' }),
+    ];
+    for (const res of refusals) {
+      expect(res.status).toBe(403);
+      expect(res.body.error.code).toBe('QR_NOT_AVAILABLE');
+      expect(res.body.error.message).toMatch(/^QR codes are not available on your plan\./);
+    }
+    expect((await shorten(auth)).qrCode).toBeFalsy();
+    // The code that was stored earlier is kept for when the plan includes it again
+    expect(await storedQr(withCode._id)).toBe(withCode.qrCode);
+  });
+
+  it('answer 503 everywhere while they are switched off', async () => {
+    const { auth } = await createUser('free');
+    const link = await shorten(auth);
 
     process.env.QR_CODE_ENABLED = 'false';
-    await getQr(linkId, auth).expect(503);
-    await request(app).get(`/api/qr/links/${linkId}`).set('Authorization', auth).expect(503);
+    const refusals = [
+      await getQr(link._id, auth),
+      await request(app).get(`/api/qr/links/${link._id}`).set('Authorization', auth),
+      await request(app)
+        .post('/api/qr/generate')
+        .set('Authorization', auth)
+        .send({ url: 'https://example.com' }),
+    ];
+    for (const res of refusals) {
+      expect(res.status).toBe(503);
+      expect(res.body.error).toMatchObject({
+        code: 'QR_DISABLED',
+        message: 'QR code generation is disabled on this server',
+      });
+    }
+    expect((await shorten(auth)).qrCode).toBeFalsy();
 
     process.env.ENABLE_QR_CODES = 'true';
-    await getQr(linkId, auth).expect(200);
+    await getQr(link._id, auth).expect(200);
   });
 
   it.each([['svg'], ['PNG'], [''], [['png', 'base64']]])('rejects the format %j', async (format) => {
     const { auth } = await createUser('pro');
-    const linkId = await shorten(auth);
+    const link = await shorten(auth);
 
-    await getQr(linkId, auth, { format }).expect(400);
+    await getQr(link._id, auth, { format }).expect(400);
   });
 
-  it('draws nothing for another user', async () => {
+  it('are not drawn for another user', async () => {
     const owner = await createUser('free');
     const stranger = await createUser('pro');
-    const linkId = await shorten(owner.auth);
+    const linkId = await shortenWithoutQr(owner.auth);
 
     await getQr(linkId, stranger.auth).expect(403);
+    await request(app).get(`/api/qr/links/${linkId}`).set('Authorization', stranger.auth).expect(404);
     expect(await storedQr(linkId)).toBeFalsy();
   });
 });

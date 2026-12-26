@@ -73,8 +73,8 @@ describe('link lifecycle events (item N)', () => {
     trigger = jest.spyOn(webhookService, 'triggerWebhooks').mockResolvedValue(undefined);
   });
 
-  const create = (originalUrl = 'https://example.com/a') =>
-    linkService.shortenUrl(userId, { originalUrl, password: PASSWORD, title: 'T' });
+  const create = async (originalUrl = 'https://example.com/a') =>
+    (await linkService.shortenUrl(userId, { originalUrl, password: PASSWORD, title: 'T' })).link;
 
   /** Exactly one event since the last check, for the owner, with a harmless payload. */
   const expectEvent = (event: string, linkId: unknown) => {

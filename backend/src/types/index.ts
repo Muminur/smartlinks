@@ -8,6 +8,14 @@ export interface ApiResponse<T = unknown> {
     message: string;
   };
   message?: string;
+  /** On analytics answers: how far back the caller's plan lets them look */
+  retention?: {
+    days: number;
+    /** ISO date; queries never start before it */
+    earliestDate: string;
+    /** True when the requested range was cut to fit */
+    limited: boolean;
+  };
 }
 
 export interface PaginationParams {

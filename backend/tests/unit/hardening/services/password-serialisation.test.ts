@@ -44,7 +44,7 @@ describe('a link never serialises its password hash (item G)', () => {
     const toggled = received((await run(controllers.toggleLinkStatusController, { user, params })).sent);
     await run(controllers.toggleLinkStatusController, { user, params });
     const list = received((await run(controllers.getLinksController, { user })).sent);
-    const again = received((await shorten({})).sent); // duplicate URL returns the existing link
+    const again = received((await shorten({ password })).sent); // the same request returns the existing link
 
     for (const link of [one.link, updated.link, toggled.link, list.data[0], again.link]) {
       expect(link.isPasswordProtected).toBe(expected);
@@ -75,10 +75,5 @@ describe('a link never serialises its password hash (item G)', () => {
     }
     // Unknown is not reported as "not protected"
     expect((plain?.toJSON() as any).isPasswordProtected).toBeUndefined();
-  });
-
-  it('getLinkBySlug does not return the hash', async () => {
-    const { link } = received((await shorten({ password: 'CorrectHorse1' })).sent);
-    expect(received({ body: { data: await linkService.getLinkBySlug(link.slug) } }).isPasswordProtected).toBe(true);
   });
 });

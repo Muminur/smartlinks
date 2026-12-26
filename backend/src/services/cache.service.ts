@@ -7,7 +7,10 @@ import type { RedisClientType } from 'redis';
 const CACHE_TTL = {
   LINK: 3600, // 1 hour for link data
   HOT_LINK: 86400, // 24 hours for frequently accessed links
-  ANALYTICS: 300, // 5 minutes for analytics data
+  // The longest an owner waits for a click to show in cached analytics. Entries are not
+  // deleted when a click arrives: that would cost a write per redirect and leave a busy
+  // link, whose aggregations cost most, without a cache at all.
+  ANALYTICS: 60,
   AUTH: 300, // 5 minutes for auth/session data
   LIST: 30, // 30 seconds for list responses
   VERSION: 86400, // 24 hours; only has to outlive the entries that carry it
@@ -35,6 +38,49 @@ const SECOND_DELETE_DELAY_MS = 1750;
 
 const hashParams = (params: object): string =>
   crypto.createHash('sha256').update(JSON.stringify(params)).digest('hex');
+
+/** Why a cache operation failed, on one line */
+const describeFailure = (error: unknown): string => {
+  if (!(error instanceof Error)) {
+    return 'unknown error';
+  }
+  // The message of a parse error quotes the cached value
+  if (error instanceof SyntaxError) {
+    return 'SyntaxError: cached value is not valid JSON';
+  }
+  return `${error.name}: ${error.message}`.replace(/\s+/g, ' ').slice(0, 200);
+};
+
+/**
+ * Report a cache failure that the caller recovers from, by doing without the cache. One
+ * line and no stack: nothing is broken that a developer has to find. `operation` must not
+ * name the key, because keys carry slugs and user IDs.
+ */
+const warnCacheFailure = (operation: string, error: unknown): void => {
+  logger.warn(`Cache ${operation} failed, continuing without it: ${describeFailure(error)}`);
+};
+
+/** Longest wait for a pub/sub connection when the server starts */
+const PUBSUB_START_TIMEOUT_MS = 5000;
+
+/**
+ * A step of the pub/sub start, or a failure after 5 s. The clients retry a connection
+ * for as long as the process runs, so their promises can stay open that long.
+ */
+const withinStartTime = async <T>(step: Promise<T>): Promise<T> => {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`no answer within ${PUBSUB_START_TIMEOUT_MS / 1000} s`)),
+      PUBSUB_START_TIMEOUT_MS
+    );
+  });
+  try {
+    return await Promise.race([step, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
 
 /**
  * Cached item with stale-while-revalidate metadata
@@ -107,13 +153,17 @@ export class CacheService {
       // Create separate connections for pub/sub
       this.subscriber = redis.duplicate();
       this.publisher = redis.duplicate();
+      // The main connection reports that Redis is away. These two reconnect like it, and
+      // need a listener: an error event that nobody listens to stops the process.
+      this.subscriber.on('error', () => undefined);
+      this.publisher.on('error', () => undefined);
 
       // Connect subscriber and publisher
-      await this.subscriber.connect();
-      await this.publisher.connect();
+      await withinStartTime(this.subscriber.connect());
+      await withinStartTime(this.publisher.connect());
 
       // Subscribe to invalidation channel
-      await this.subscriber.subscribe(CACHE_PREFIX.INVALIDATION_CHANNEL, async (message: string) => {
+      await withinStartTime(this.subscriber.subscribe(CACHE_PREFIX.INVALIDATION_CHANNEL, async (message: string) => {
         try {
           const { pattern, keys } = JSON.parse(message);
           const mainRedis = getRedisClient();
@@ -137,16 +187,29 @@ export class CacheService {
             logger.debug(`Invalidated ${deletedCount} specific keys`);
           }
         } catch (error) {
-          logger.error('Error processing cache invalidation message:', error);
+          warnCacheFailure('invalidation message', error);
         }
-      });
+      }));
 
       this.pubSubInitialized = true;
       logger.info('Cache pub/sub initialized successfully');
     } catch (error) {
-      logger.error('Error initializing cache pub/sub:', error);
+      this.closePubSubNow();
+      warnCacheFailure('pub/sub start', error);
       // Don't throw - pub/sub is optional
     }
+  }
+
+  /** Drops the pub/sub connections without waiting: a client that is not connected would retry for ever */
+  private static closePubSubNow(): void {
+    for (const client of [this.subscriber, this.publisher]) {
+      if (client?.isOpen) {
+        client.destroy();
+      }
+    }
+    this.subscriber = null;
+    this.publisher = null;
+    this.pubSubInitialized = false;
   }
 
   /**
@@ -155,7 +218,8 @@ export class CacheService {
    */
   static async publishInvalidation(options: { pattern?: string; keys?: string[] }): Promise<void> {
     try {
-      if (!this.publisher || !this.publisher.isReady) {
+      // What is published is removed by the nodes that listen, this one included
+      if (!this.publisher?.isReady || !this.subscriber?.isReady) {
         logger.debug('Publisher not available, invalidating locally only');
         // Fall back to local invalidation
         const redis = getRedisClient();
@@ -180,7 +244,7 @@ export class CacheService {
       );
       logger.debug('Published cache invalidation event:', options);
     } catch (error) {
-      logger.error('Error publishing cache invalidation:', error);
+      warnCacheFailure('invalidation', error);
     }
   }
 
@@ -208,17 +272,18 @@ export class CacheService {
    */
   static async disconnectPubSub(): Promise<void> {
     try {
-      if (this.subscriber?.isOpen) {
+      if (this.subscriber?.isReady) {
         await this.subscriber.unsubscribe(CACHE_PREFIX.INVALIDATION_CHANNEL);
         await this.subscriber.quit();
       }
-      if (this.publisher?.isOpen) {
+      if (this.publisher?.isReady) {
         await this.publisher.quit();
       }
-      this.pubSubInitialized = false;
       logger.info('Cache pub/sub disconnected');
     } catch (error) {
-      logger.error('Error disconnecting cache pub/sub:', error);
+      warnCacheFailure('pub/sub shutdown', error);
+    } finally {
+      this.closePubSubNow();
     }
   }
 
@@ -250,7 +315,7 @@ export class CacheService {
       return null;
     } catch (error) {
       this.cacheMisses++;
-      logger.error(`Error getting cache key ${key}:`, error);
+      warnCacheFailure('read', error);
       return null;
     }
   }
@@ -272,7 +337,7 @@ export class CacheService {
       await redis.setEx(key, ttl, JSON.stringify(value));
       logger.debug(`Cached: ${key} (TTL: ${ttl}s)`);
     } catch (error) {
-      logger.error(`Error setting cache key ${key}:`, error);
+      warnCacheFailure('write', error);
     }
   }
 
@@ -292,7 +357,7 @@ export class CacheService {
       this.evictions++;
       logger.debug(`Deleted cache key: ${key}`);
     } catch (error) {
-      logger.error(`Error deleting cache key ${key}:`, error);
+      warnCacheFailure('delete', error);
     }
   }
 
@@ -365,7 +430,7 @@ export class CacheService {
     // Fire-and-forget: don't await
     this.withLock(key, () => this.fetchAndCache(key, fetcher, ttlSeconds))
       .catch((error) => {
-        logger.error(`Background refresh failed for ${key}:`, error);
+        warnCacheFailure('background refresh', error);
       });
   }
 
@@ -440,7 +505,7 @@ export class CacheService {
       return null;
     } catch (error) {
       this.cacheMisses++;
-      logger.error('Error getting cached link:', error);
+      warnCacheFailure('link read', error);
       return null; // Fail gracefully, don't break the redirect
     }
   }
@@ -500,7 +565,7 @@ export class CacheService {
       // Track hot links (links with many cache hits)
       await this.trackHotLink(slug);
     } catch (error) {
-      logger.error('Error caching link:', error);
+      warnCacheFailure('link write', error);
       // Don't throw - caching failure shouldn't break the app
     }
   }
@@ -530,7 +595,7 @@ export class CacheService {
       // Remove from hot links tracking
       await redis.zRem(CACHE_PREFIX.HOT_LINKS, this.normalizeSlug(slug));
     } catch (error) {
-      logger.error('Error invalidating cache:', error);
+      warnCacheFailure('link invalidation', error);
     }
   }
 
@@ -546,7 +611,7 @@ export class CacheService {
           await redis.del(cacheKey);
         }
       } catch (error) {
-        logger.error('Error invalidating cache:', error);
+        warnCacheFailure('link invalidation', error);
       }
     };
     setTimeout(() => void deleteAgain(), SECOND_DELETE_DELAY_MS).unref();
@@ -572,7 +637,7 @@ export class CacheService {
       await redis.del(cacheKey);
       logger.debug(`Invalidated cache for link ${linkId}`);
     } catch (error) {
-      logger.error('Error invalidating cached link:', error);
+      warnCacheFailure('link invalidation', error);
     }
   }
 
@@ -616,7 +681,7 @@ export class CacheService {
       const version = await this.getVersion(versionKey);
       return version && `${versionKey}:${version}:${hashParams(query)}`;
     } catch (error) {
-      logger.error('Error getting the link list cache key:', error);
+      warnCacheFailure('link list key', error);
       return null;
     }
   }
@@ -639,7 +704,7 @@ export class CacheService {
       await redis.del(cacheKey);
       logger.debug(`Invalidated user links cache for user: ${userId}`);
     } catch (error) {
-      logger.error('Error invalidating user links cache:', error);
+      warnCacheFailure('link list invalidation', error);
     }
   }
 
@@ -667,7 +732,7 @@ export class CacheService {
         await redis.zRemRangeByRank(CACHE_PREFIX.HOT_LINKS, 0, count - 10001);
       }
     } catch (error) {
-      logger.error('Error tracking hot link:', error);
+      warnCacheFailure('hot link tracking', error);
     }
   }
 
@@ -698,7 +763,7 @@ export class CacheService {
         score: item.score,
       }));
     } catch (error) {
-      logger.error('Error getting hot links:', error);
+      warnCacheFailure('hot links read', error);
       return [];
     }
   }
@@ -717,7 +782,7 @@ export class CacheService {
       const version = await this.getVersion(`${CACHE_PREFIX.ANALYTICS_VERSION}${userId}`);
       return version && `${report}:${userId}:${version}:${hashParams(params)}`;
     } catch (error) {
-      logger.error('Error getting the user analytics cache key:', error);
+      warnCacheFailure('analytics key', error);
       return null;
     }
   }
@@ -730,7 +795,7 @@ export class CacheService {
     try {
       await getRedisClient()?.del(`${CACHE_PREFIX.ANALYTICS_VERSION}${userId}`);
     } catch (error) {
-      logger.error('Error invalidating user analytics cache:', error);
+      warnCacheFailure('analytics invalidation', error);
     }
   }
 
@@ -738,7 +803,7 @@ export class CacheService {
    * Cache analytics data temporarily
    * @param key - Cache key
    * @param data - Data to cache
-   * @param ttl - TTL in seconds (default: 5 minutes)
+   * @param ttl - TTL in seconds: one minute by default, and never more
    */
   static async cacheAnalytics(key: string | null, data: object, ttl?: number): Promise<void> {
     try {
@@ -750,12 +815,12 @@ export class CacheService {
       }
 
       const cacheKey = `${CACHE_PREFIX.ANALYTICS}${key}`;
-      const cacheTTL = ttl || CACHE_TTL.ANALYTICS;
+      const cacheTTL = Math.min(ttl || CACHE_TTL.ANALYTICS, CACHE_TTL.ANALYTICS);
 
       await redis.setEx(cacheKey, cacheTTL, JSON.stringify(data));
       logger.debug(`Cached analytics: ${key} (TTL: ${cacheTTL}s)`);
     } catch (error) {
-      logger.error('Error caching analytics:', error);
+      warnCacheFailure('analytics write', error);
     }
   }
 
@@ -782,7 +847,7 @@ export class CacheService {
 
       return null;
     } catch (error) {
-      logger.error('Error getting cached analytics:', error);
+      warnCacheFailure('analytics read', error);
       return null;
     }
   }
@@ -813,7 +878,7 @@ export class CacheService {
         logger.info(`Cleared ${allKeys.length} cache entries`);
       }
     } catch (error) {
-      logger.error('Error clearing cache:', error);
+      warnCacheFailure('clear', error);
     }
   }
 
@@ -890,7 +955,7 @@ export class CacheService {
         hotLinksCount,
       };
     } catch (error) {
-      logger.error('Error getting cache stats:', error);
+      warnCacheFailure('statistics', error);
       return {
         totalKeys: 0,
         linkKeys: 0,
@@ -927,7 +992,7 @@ export class CacheService {
         }
       }
     } catch (error) {
-      logger.error('Error incrementing cached clicks:', error);
+      warnCacheFailure('click count update', error);
     }
   }
 
@@ -980,7 +1045,7 @@ export class CacheService {
         cacheMemoryUsage,
       };
     } catch (error) {
-      logger.error('Error getting hot links analytics:', error);
+      warnCacheFailure('hot links statistics', error);
       return {
         totalHotLinks: 0,
         topLinks: [],

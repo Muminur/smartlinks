@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import User, { hashToken } from '../../../src/models/user.model';
+import User, { ADMIN_PERMISSION_SETS, hashToken } from '../../../src/models/user.model';
 
 // Generate unique email for each test to avoid conflicts
 const uniqueEmail = () => `test-${Date.now()}-${Math.random().toString(36).substring(7)}@example.com`;
@@ -450,6 +450,15 @@ describe('User Model Validation', () => {
       await user.save();
 
       expect(user.updatedAt?.getTime()).toBeGreaterThan(originalUpdatedAt!.getTime());
+    });
+  });
+
+  describe('admin permission sets', () => {
+    it('lets the super admin set, and no other, refund payments', () => {
+      expect(ADMIN_PERMISSION_SETS.superadmin).toContain('payments:refund');
+      for (const set of ['support', 'moderator', 'admin'] as const) {
+        expect(ADMIN_PERMISSION_SETS[set]).not.toContain('payments:refund');
+      }
     });
   });
 });

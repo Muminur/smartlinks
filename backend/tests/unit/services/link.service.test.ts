@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
-import { linkService } from '../../../src/services/link.service';
+import { CreateLinkData, linkService } from '../../../src/services/link.service';
+import Domain from '../../../src/models/domain.model';
 import Link from '../../../src/models/link.model';
 import User from '../../../src/models/user.model';
 import Analytics from '../../../src/models/analytics.model';
@@ -11,7 +12,6 @@ import {
   ConflictError,
 } from '../../../src/utils/errorHandler';
 import { getRedisClient } from '../../../src/config/redis';
-import { CacheService } from '../../../src/services/cache.service';
 import { redisMock } from '../../mocks/redis.mock';
 import { createFakeRedis } from '../hardening/helpers';
 
@@ -85,6 +85,33 @@ const connectRedis = () => {
   (getRedisClient as jest.Mock).mockReturnValue({ ...fake, get, set, setEx, del });
 };
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+const daysFromNow = (days: number): Date => new Date(Date.now() + days * DAY_MS);
+
+/** Clicks as the redirect records them, reduced to what plan usage is counted from */
+const addClicks = async (userId: unknown, count: number, timestamp = new Date()): Promise<void> => {
+  await Analytics.collection.insertMany(
+    Array.from({ length: count }, () => ({
+      userId,
+      linkId: new mongoose.Types.ObjectId(),
+      timestamp,
+    }))
+  );
+};
+
+/** Everything but the clock stays real when a test moves the time */
+const REAL_TIMERS = [
+  'nextTick',
+  'setImmediate',
+  'setTimeout',
+  'clearTimeout',
+  'setInterval',
+  'clearInterval',
+  'queueMicrotask',
+  'performance',
+  'hrtime',
+] as const;
+
 describe('LinkService', () => {
   let testCounter = 0;
 
@@ -140,7 +167,7 @@ describe('LinkService', () => {
         originalUrl: 'https://example.com/very-long-url',
       };
 
-      const link = await linkService.shortenUrl(userId.toString(), linkData);
+      const { link } = await linkService.shortenUrl(userId.toString(), linkData);
 
       expect(link).toBeDefined();
       expect(link.slug).toMatch(/^abc\d+/); // Mock returns abc{testCounter}{timestamp}
@@ -157,7 +184,7 @@ describe('LinkService', () => {
         customSlug: 'my-custom-slug',
       };
 
-      const link = await linkService.shortenUrl(userId.toString(), linkData);
+      const { link } = await linkService.shortenUrl(userId.toString(), linkData);
 
       expect(link.slug).toBe('my-custom-slug');
     });
@@ -207,9 +234,12 @@ describe('LinkService', () => {
       await expect(linkService.shortenUrl(userId.toString(), linkData)).rejects.toThrow(
         ForbiddenError
       );
-      await expect(linkService.shortenUrl(userId.toString(), linkData)).rejects.toThrow(
-        /reached your plan limit/
-      );
+      await expect(linkService.shortenUrl(userId.toString(), linkData)).rejects.toMatchObject({
+        statusCode: 403,
+        code: 'LINK_LIMIT_REACHED',
+        message:
+          'You have reached your plan limit of 50 links. Please upgrade your plan to create more links.',
+      });
     });
 
     it('should handle slug collisions', async () => {
@@ -241,24 +271,49 @@ describe('LinkService', () => {
         originalUrl: 'https://example.com/article',
       };
 
-      const link = await linkService.shortenUrl(userId.toString(), linkData);
+      const { link } = await linkService.shortenUrl(userId.toString(), linkData);
 
       expect(extractUrlMetadataWithCache).toHaveBeenCalledWith(linkData.originalUrl);
       expect(link.metadata?.ogTitle).toBe('Example Page');
       expect(link.metadata?.ogDescription).toBe('Example description');
     });
 
-    it('should generate QR code when enabled', async () => {
-      const user = await seedProUser(); // Pro users get QR codes
-      const userId = user._id as mongoose.Types.ObjectId;
-      const linkData = {
-        originalUrl: 'https://example.com/test',
-      };
+    it.each(['free', 'pro', 'business', 'enterprise'])(
+      'stores a QR code with the link of a signed-in user on the %s plan',
+      async (plan) => {
+        const user = await seedUser({ plan: { type: plan } });
+        const userId = user._id as mongoose.Types.ObjectId;
 
-      const link = await linkService.shortenUrl(userId.toString(), linkData);
+        const { link } = await linkService.shortenUrl(userId.toString(), {
+          originalUrl: `https://example.com/qr-${plan}-${testCounter}`,
+        });
 
-      expect(generateQRCode).toHaveBeenCalled();
-      expect(link.qrCode).toBe('data:image/png;base64,mockqrcode');
+        expect(generateQRCode).toHaveBeenCalledWith(link.shortUrl);
+        expect(link.qrCode).toBe('data:image/png;base64,mockqrcode');
+        expect((await Link.findById(link._id).lean())?.qrCode).toBe(link.qrCode);
+      }
+    );
+
+    it('stores no QR code with a link made without an account', async () => {
+      const { link } = await linkService.shortenUrl(null, {
+        originalUrl: `https://example.com/anonymous-qr-${testCounter}`,
+      });
+
+      expect(generateQRCode).not.toHaveBeenCalled();
+      expect(link.qrCode).toBeFalsy();
+      expect((await Link.findById(link._id).lean())?.qrCode).toBeFalsy();
+    });
+
+    it('stores no QR code while QR codes are switched off', async () => {
+      (isQRCodeEnabled as jest.Mock).mockReturnValue(false);
+      const user = await seedProUser();
+
+      const { link } = await linkService.shortenUrl(String(user._id), {
+        originalUrl: `https://example.com/qr-off-${testCounter}`,
+      });
+
+      expect(generateQRCode).not.toHaveBeenCalled();
+      expect(link.qrCode).toBeFalsy();
     });
 
     it('should apply password protection', async () => {
@@ -269,7 +324,7 @@ describe('LinkService', () => {
         password: 'SecurePass123',
       };
 
-      const link = await linkService.shortenUrl(userId.toString(), linkData);
+      const { link } = await linkService.shortenUrl(userId.toString(), linkData);
 
       expect(link.password).toBeDefined();
       expect(link.password).not.toBe(linkData.password); // Should be hashed
@@ -284,7 +339,7 @@ describe('LinkService', () => {
         expiresAt: expiryDate,
       };
 
-      const link = await linkService.shortenUrl(userId.toString(), linkData);
+      const { link } = await linkService.shortenUrl(userId.toString(), linkData);
 
       expect(link.expiresAt).toBeDefined();
       expect(link.expiresAt?.getTime()).toBeCloseTo(expiryDate.getTime(), -2);
@@ -302,7 +357,7 @@ describe('LinkService', () => {
         },
       };
 
-      const link = await linkService.shortenUrl(userId.toString(), linkData);
+      const { link } = await linkService.shortenUrl(userId.toString(), linkData);
 
       expect(link.utm?.source).toBe('twitter');
       expect(link.utm?.medium).toBe('social');
@@ -334,7 +389,7 @@ describe('LinkService', () => {
       };
 
       // Free plan allows custom slugs, so this should succeed
-      const link = await linkService.shortenUrl(userId.toString(), linkData);
+      const { link } = await linkService.shortenUrl(userId.toString(), linkData);
       expect(link.slug).toBe('my-slug');
     });
 
@@ -352,25 +407,6 @@ describe('LinkService', () => {
       await expect(linkService.shortenUrl(userId.toString(), linkData)).rejects.toThrow(
         'reserved'
       );
-    });
-
-    it('should return existing link for duplicate URL', async () => {
-      const user = await seedUser();
-      const userId = user._id as mongoose.Types.ObjectId;
-      const linkData = {
-        originalUrl: `https://example.com/duplicate-${testCounter}`,
-      };
-
-      const link1 = await linkService.shortenUrl(userId.toString(), linkData);
-
-      // Ensure link1 is fully saved before creating link2
-      await new Promise(resolve => setTimeout(resolve, 10));
-
-      const link2 = await linkService.shortenUrl(userId.toString(), linkData);
-
-      const link1Id = link1._id as mongoose.Types.ObjectId;
-      const link2Id = link2._id as mongoose.Types.ObjectId;
-      expect(link1Id.toString()).toBe(link2Id.toString());
     });
 
     it('should update user quota after creation', async () => {
@@ -394,7 +430,7 @@ describe('LinkService', () => {
       // Clear mock calls before test
       jest.clearAllMocks();
 
-      const link = await linkService.shortenUrl(userId.toString(), {
+      const { link } = await linkService.shortenUrl(userId.toString(), {
         originalUrl: `https://example.com/cache-test-${testCounter}`,
       });
 
@@ -409,6 +445,216 @@ describe('LinkService', () => {
         slug: link.slug,
         originalUrl: link.originalUrl,
       });
+    });
+  });
+
+  describe('shortenUrl for an address the user has already shortened', () => {
+    const PASSWORD = 'CorrectHorse1';
+    const EXPIRES_AT = daysFromNow(3);
+    let originalUrl: string;
+    let domain: string;
+    let userId: string;
+    let slotsBefore: number;
+
+    const shorten = (options: Partial<CreateLinkData> = {}) =>
+      linkService.shortenUrl(userId, { originalUrl, ...options });
+    const linkCount = () => Link.countDocuments({ userId });
+    const slotsUsed = async () => (await User.findById(userId))?.quota.linksCreated;
+
+    /** What a request can name, each on its own */
+    const OPTIONS: [string, () => Partial<CreateLinkData>][] = [
+      ['a slug', () => ({ customSlug: `promo-${testCounter}` })],
+      ['a custom domain', () => ({ domain })],
+      ['a password', () => ({ password: PASSWORD })],
+      ['an expiry date', () => ({ expiresAt: EXPIRES_AT })],
+      ['a click limit', () => ({ maxClicks: 5 })],
+      ['a title', () => ({ title: 'Spring sale' })],
+      ['a description', () => ({ description: 'Everything must go' })],
+      ['tags', () => ({ tags: ['spring', 'sale'] })],
+      ['UTM values', () => ({ utm: { source: 'newsletter', campaign: 'spring' } })],
+    ];
+
+    beforeEach(async () => {
+      const { generateUniqueSlug } = require('../../../src/utils/slugGenerator');
+      let slugs = 0;
+      (generateUniqueSlug as jest.Mock).mockImplementation(
+        async () => `known${testCounter}x${++slugs}`
+      );
+
+      originalUrl = `https://example.com/known-${testCounter}`;
+      domain = `go${testCounter}.known.example`;
+      const user = await seedProUser();
+      userId = String(user._id);
+      slotsBefore = user.quota.linksCreated;
+      await Domain.create({ domain, userId, isVerified: true, isActive: true });
+    });
+
+    it('returns the link the user has when the request asks for nothing else', async () => {
+      const first = await shorten();
+
+      const again = await shorten();
+
+      expect(first.duplicate).toBe(false);
+      expect(again.duplicate).toBe(true);
+      expect(String(again.link._id)).toBe(String(first.link._id));
+      expect(await linkCount()).toBe(1);
+      expect(await slotsUsed()).toBe(slotsBefore + 1);
+    });
+
+    it.each(OPTIONS)(
+      'creates a new link when the request names %s that the link lacks',
+      async (_name, options) => {
+        const first = await shorten();
+
+        const asked = await shorten(options());
+
+        expect(asked.duplicate).toBe(false);
+        expect(String(asked.link._id)).not.toBe(String(first.link._id));
+        expect(await linkCount()).toBe(2);
+        expect(await slotsUsed()).toBe(slotsBefore + 2);
+      }
+    );
+
+    it.each(OPTIONS)('returns the link that has %s when the same is asked again', async (_name, options) => {
+      await shorten();
+      const first = await shorten(options());
+
+      const again = await shorten(options());
+
+      expect(again.duplicate).toBe(true);
+      expect(String(again.link._id)).toBe(String(first.link._id));
+      expect(await linkCount()).toBe(2);
+    });
+
+    it.each<[string, () => Partial<CreateLinkData>]>([
+      ['on a custom domain', () => ({ domain })],
+      ['protected by a password', () => ({ password: PASSWORD })],
+      ['that expires', () => ({ expiresAt: EXPIRES_AT })],
+      ['with a click limit', () => ({ maxClicks: 5 })],
+    ])('does not return a link %s when that was not asked for', async (_name, options) => {
+      const restricted = await shorten(options());
+
+      const plain = await shorten();
+
+      expect(plain.duplicate).toBe(false);
+      expect(String(plain.link._id)).not.toBe(String(restricted.link._id));
+      const stored = await Link.findById(plain.link._id).select('+password').lean();
+      expect(stored).toMatchObject({ expiresAt: null, maxClicks: null, password: null });
+      expect(stored?.domain).toBeUndefined();
+    });
+
+    it.each<[string, Partial<CreateLinkData>, Partial<CreateLinkData>]>([
+      ['password', { password: PASSWORD }, { password: 'AnotherHorse2' }],
+      ['expiry date', { expiresAt: EXPIRES_AT }, { expiresAt: daysFromNow(4) }],
+      ['click limit', { maxClicks: 5 }, { maxClicks: 6 }],
+      ['title', { title: 'Spring sale' }, { title: 'Summer sale' }],
+      ['tags', { tags: ['spring'] }, { tags: ['spring', 'sale'] }],
+      ['UTM source', { utm: { source: 'newsletter' } }, { utm: { source: 'banner' } }],
+    ])('creates a new link when the %s differs', async (_name, has, asks) => {
+      const first = await shorten(has);
+
+      const second = await shorten(asks);
+
+      expect(second.duplicate).toBe(false);
+      expect(String(second.link._id)).not.toBe(String(first.link._id));
+      expect(await linkCount()).toBe(2);
+    });
+
+    it('returns a link however it is named and labelled when the request names none of that', async () => {
+      await shorten();
+      const labelled = await shorten({
+        customSlug: `named-${testCounter}`,
+        title: 'Spring sale',
+        description: 'Everything must go',
+        tags: ['spring'],
+        utm: { source: 'newsletter' },
+      });
+
+      const again = await shorten();
+
+      // Of the links that fit, the newest
+      expect(again.duplicate).toBe(true);
+      expect(String(again.link._id)).toBe(String(labelled.link._id));
+    });
+
+    it('does not return a link whose click limit is used up', async () => {
+      const first = await shorten({ maxClicks: 5 });
+      await Link.updateOne({ _id: first.link._id }, { clicks: 5 });
+
+      const again = await shorten({ maxClicks: 5 });
+
+      expect(again.duplicate).toBe(false);
+      expect(String(again.link._id)).not.toBe(String(first.link._id));
+    });
+
+    it('does not return a link that is switched off, or the link of another user', async () => {
+      const other = await seedUser();
+      await linkService.shortenUrl(String(other._id), { originalUrl });
+      const mine = await shorten();
+      expect(mine.duplicate).toBe(false);
+
+      await linkService.toggleLinkStatus(String(mine.link._id), userId);
+      const next = await shorten();
+
+      expect(next.duplicate).toBe(false);
+      expect(await linkCount()).toBe(2);
+    });
+
+    it.each([
+      [PASSWORD, true],
+      [undefined, false],
+    ])('says whether the link it found has a password (%s), without the hash', async (password, expected) => {
+      await shorten({ password });
+
+      const again = await shorten({ password });
+
+      expect(again.duplicate).toBe(true);
+      const json = JSON.stringify(again.link);
+      expect(json).not.toMatch(/\$2[aby]\$/);
+      expect(JSON.parse(json)).not.toHaveProperty('password');
+      expect(JSON.parse(json).isPasswordProtected).toBe(expected);
+    });
+
+    it('tries the password of a request on the newest protected links only', async () => {
+      const passwords = ['First-1', 'Second-2', 'Third-3', 'Fourth-4', 'Fifth-5', 'Sixth-6'];
+      for (const password of passwords) {
+        await shorten({ password });
+      }
+
+      const newest = await shorten({ password: 'Sixth-6' });
+      const oldest = await shorten({ password: 'First-1' });
+
+      expect(newest.duplicate).toBe(true);
+      // Behind five newer links: it is not found, and the request gets a link of its own
+      expect(oldest.duplicate).toBe(false);
+      expect(await linkCount()).toBe(7);
+    });
+
+    it('applies the rules of the plan and of slugs before returning anything', async () => {
+      const free = await seedUser();
+      userId = String(free._id);
+      await shorten();
+
+      await expect(shorten({ password: PASSWORD })).rejects.toMatchObject({
+        statusCode: 403,
+        code: 'PASSWORD_PROTECTION_NOT_AVAILABLE',
+      });
+      await expect(shorten({ domain })).rejects.toMatchObject({
+        statusCode: 403,
+        code: 'CUSTOM_DOMAIN_NOT_AVAILABLE',
+      });
+      await expect(shorten({ customSlug: 'admin' })).rejects.toThrow('reserved');
+      (isSlugAvailable as jest.Mock).mockResolvedValue(false);
+      await expect(shorten({ customSlug: 'taken-slug' })).rejects.toThrow(ConflictError);
+      expect(await linkCount()).toBe(1);
+    });
+
+    it('creates a link every time for a caller without an account', async () => {
+      const first = await linkService.shortenUrl(null, { originalUrl });
+      const second = await linkService.shortenUrl(null, { originalUrl });
+
+      expect([first.duplicate, second.duplicate]).toEqual([false, false]);
+      expect(String(second.link._id)).not.toBe(String(first.link._id));
     });
   });
 
@@ -500,54 +746,6 @@ describe('LinkService', () => {
         order: 'desc',
       });
       expect(resultByClicks.data[0].clicks).toBe(100);
-    });
-  });
-
-  describe('getLinkBySlug', () => {
-    it('should return link by slug', async () => {
-      const user = await seedUser();
-      const userId = user._id as mongoose.Types.ObjectId;
-      const slug = `findme-${testCounter}`;
-      const createdLink = await seedLink(userId, { slug });
-      const createdLinkId = createdLink._id as mongoose.Types.ObjectId;
-
-      const link = await linkService.getLinkBySlug(slug);
-      const linkId = link?._id as mongoose.Types.ObjectId;
-
-      expect(link).toBeDefined();
-      expect(link?.slug).toBe(slug);
-      expect(linkId.toString()).toBe(createdLinkId.toString());
-    });
-
-    it('should return null for non-existent slug', async () => {
-      const link = await linkService.getLinkBySlug('nonexistent');
-
-      expect(link).toBeNull();
-    });
-
-    it('should fill the cache that redirects read', async () => {
-      connectRedis();
-      const user = await seedUser();
-      const userId = user._id as mongoose.Types.ObjectId;
-      const slug = `cached-${testCounter}`;
-      await seedLink(userId, { slug });
-
-      // Clear mock calls
-      jest.clearAllMocks();
-
-      // Caches the link
-      await linkService.getLinkBySlug(slug);
-
-      // What a redirect does first
-      expect(await CacheService.getCachedLink(slug)).toMatchObject({ slug });
-
-      // Verify get was called at least once
-      expect(redisMock.get.mock.calls.length).toBeGreaterThan(0);
-
-      // Check if any call included the expected key
-      const getCalls = redisMock.get.mock.calls.map(call => call[0]);
-      const expectedKey = `link:slug:v2:${slug}`;
-      expect(getCalls.some(key => key === expectedKey)).toBe(true);
     });
   });
 
@@ -917,6 +1115,101 @@ describe('LinkService', () => {
         linkService.getLinkAnalyticsSummary(linkId.toString(), userId2.toString())
       ).rejects.toThrow(ForbiddenError);
     });
+
+    describe('within the history that the plan of the owner includes', () => {
+      /** The first moment of a plan with this many days of history: whole UTC days before today */
+      const earliestFor = (days: number): Date =>
+        new Date(Math.floor(Date.now() / DAY_MS) * DAY_MS - days * DAY_MS);
+      const CLICK_AGES_IN_DAYS = [0, 10, 40, 100];
+
+      const seedLinkWithClicks = async (plan: object) => {
+        const user = await seedUser({ plan });
+        const link = await seedLink(user._id as mongoose.Types.ObjectId, {
+          slug: `history-${testCounter}-${Math.random().toString(36).slice(2, 8)}`,
+        });
+        await Analytics.collection.insertMany(
+          CLICK_AGES_IN_DAYS.map((age) => ({
+            linkId: link._id,
+            userId: user._id,
+            ip: `visitor-${age}`,
+            // Half a day off the day boundary, so that the test does not depend on the hour
+            timestamp: new Date(earliestFor(age).getTime() + DAY_MS / 2),
+          }))
+        );
+        return { linkId: String(link._id), userId: String(user._id) };
+      };
+
+      it.each([
+        ['free', 30, 2],
+        ['pro', 90, 3],
+        ['business', 365, 4],
+      ])('counts the clicks of the last %s plan days only', async (type, days, clicks) => {
+        const { linkId, userId } = await seedLinkWithClicks({ type });
+
+        const summary = await linkService.getLinkAnalyticsSummary(linkId, userId);
+
+        expect(summary.totalClicks).toBe(clicks);
+        expect(summary.uniqueVisitors).toBe(clicks);
+        expect(summary.clicksByDate).toHaveLength(clicks);
+        // Asking for everything is asking for more than the plan includes
+        expect(summary.retention).toEqual({ days, earliestDate: earliestFor(days), limited: true });
+      });
+
+      it('starts where the request says when that is within the plan', async () => {
+        const { linkId, userId } = await seedLinkWithClicks({ type: 'free' });
+
+        const summary = await linkService.getLinkAnalyticsSummary(linkId, userId, daysFromNow(-5));
+
+        expect(summary.totalClicks).toBe(1);
+        expect(summary.retention).toEqual({
+          days: 30,
+          earliestDate: earliestFor(30),
+          limited: false,
+        });
+      });
+
+      it('starts where the plan starts when the request reaches further back', async () => {
+        const { linkId, userId } = await seedLinkWithClicks({ type: 'free' });
+
+        const summary = await linkService.getLinkAnalyticsSummary(
+          linkId,
+          userId,
+          daysFromNow(-200),
+          daysFromNow(-5)
+        );
+
+        expect(summary.totalClicks).toBe(1);
+        expect(summary.retention.limited).toBe(true);
+      });
+
+      it('is empty for a range that ends before the plan starts', async () => {
+        const { linkId, userId } = await seedLinkWithClicks({ type: 'free' });
+
+        const summary = await linkService.getLinkAnalyticsSummary(
+          linkId,
+          userId,
+          daysFromNow(-200),
+          daysFromNow(-35)
+        );
+
+        expect(summary.totalClicks).toBe(0);
+        expect(summary.retention.limited).toBe(true);
+      });
+
+      it('applies the free history as soon as the access to a paid plan has ended', async () => {
+        const { linkId, userId } = await seedLinkWithClicks({
+          type: 'business',
+          startDate: daysFromNow(-31),
+          endDate: daysFromNow(-1),
+          autoRenew: false,
+        });
+
+        const summary = await linkService.getLinkAnalyticsSummary(linkId, userId);
+
+        expect(summary.totalClicks).toBe(2);
+        expect(summary.retention.days).toBe(30);
+      });
+    });
   });
 
   describe('getUserTags', () => {
@@ -973,19 +1266,196 @@ describe('LinkService', () => {
 
       const quotaCheck = await linkService.checkQuota(userId.toString());
 
-      expect(quotaCheck.allowed).toBe(false);
-      expect(quotaCheck.reason).toContain('plan limit');
+      expect(quotaCheck).toEqual({
+        allowed: false,
+        code: 'LINK_LIMIT_REACHED',
+        reason:
+          'You have reached your plan limit of 50 links. Please upgrade your plan to create more links.',
+      });
     });
 
-    it('should block creation when clicks quota exceeded', async () => {
+    it('blocks creation when the clicks of the billing period have reached the limit', async () => {
       const user = await seedUser();
-      const userId = user._id as mongoose.Types.ObjectId;
-      await User.findByIdAndUpdate(userId, { 'quota.clicksTracked': 1000 }); // Free plan limit
+      await addClicks(user._id, 1000); // Free plan limit
 
-      const quotaCheck = await linkService.checkQuota(userId.toString());
+      const quotaCheck = await linkService.checkQuota(String(user._id));
 
-      expect(quotaCheck.allowed).toBe(false);
-      expect(quotaCheck.reason).toContain('clicks');
+      expect(quotaCheck).toEqual({
+        allowed: false,
+        code: 'CLICK_LIMIT_REACHED',
+        reason:
+          'Your links have reached your plan limit of 1000 tracked clicks for the current billing period, so new links cannot be created. Your existing links keep working. Please upgrade your plan or wait for the next period.',
+      });
+    });
+
+    it('counts the recorded clicks, not the counter stored on the user', async () => {
+      const user = await seedUser();
+      await User.updateOne({ _id: user._id }, { 'quota.clicksTracked': 5000 });
+
+      expect((await linkService.checkQuota(String(user._id))).allowed).toBe(true);
+    });
+
+    it('counts the current period only, and only clicks on the links of this user', async () => {
+      // A free plan that began 40 days ago is in its second month
+      const start = daysFromNow(-40);
+      const user = await seedUser({ plan: { type: 'free', startDate: start } });
+      const other = await seedUser();
+      await addClicks(user._id, 600, new Date(start.getTime() + DAY_MS));
+      await addClicks(user._id, 999, daysFromNow(-1));
+      await addClicks(other._id, 500);
+
+      expect((await linkService.checkQuota(String(user._id))).allowed).toBe(true);
+    });
+
+    it('applies the free limit as soon as the access to a paid plan has ended', async () => {
+      const plan = { type: 'pro', startDate: daysFromNow(-31), endDate: daysFromNow(-1), autoRenew: false };
+      const stillFine = await seedUser({ plan });
+      const overLimit = await seedUser({ plan });
+      // Clicks from the paid period do not count against the free plan that follows it
+      await addClicks(stillFine._id, 1500, daysFromNow(-2));
+      await addClicks(overLimit._id, 1000, new Date());
+
+      expect((await linkService.checkQuota(String(stillFine._id))).allowed).toBe(true);
+      expect(await linkService.checkQuota(String(overLimit._id))).toMatchObject({
+        allowed: false,
+        code: 'CLICK_LIMIT_REACHED',
+        reason: expect.stringContaining('limit of 1000 tracked clicks'),
+      });
+    });
+
+    it('does not count clicks for a plan without a click limit', async () => {
+      const user = await seedUser({ plan: { type: 'enterprise' } });
+      const count = jest.spyOn(Analytics, 'countDocuments');
+
+      expect((await linkService.checkQuota(String(user._id))).allowed).toBe(true);
+      expect(count).not.toHaveBeenCalled();
+    });
+
+    it('reuses a count of clicks for one minute', async () => {
+      const user = await seedUser();
+      const userId = String(user._id);
+      await addClicks(user._id, 999);
+      const count = jest.spyOn(Analytics, 'countDocuments');
+      const start = Date.now();
+
+      jest.useFakeTimers({ now: start, doNotFake: [...REAL_TIMERS] });
+      try {
+        expect((await linkService.checkQuota(userId)).allowed).toBe(true);
+        await addClicks(user._id, 1);
+
+        jest.setSystemTime(start + 59 * 1000);
+        expect((await linkService.checkQuota(userId)).allowed).toBe(true);
+        expect(count).toHaveBeenCalledTimes(1);
+
+        jest.setSystemTime(start + 61 * 1000);
+        expect((await linkService.checkQuota(userId)).allowed).toBe(false);
+        expect(count).toHaveBeenCalledTimes(2);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('applies a new plan at once, whatever was counted under the old one', async () => {
+      const user = await seedUser();
+      const userId = String(user._id);
+      await addClicks(user._id, 1000);
+      expect((await linkService.checkQuota(userId)).allowed).toBe(false);
+
+      await User.updateOne(
+        { _id: user._id },
+        { plan: { type: 'pro', startDate: daysFromNow(-1), endDate: daysFromNow(29), autoRenew: true } }
+      );
+
+      expect((await linkService.checkQuota(userId)).allowed).toBe(true);
+    });
+  });
+
+  describe('plan rules when creating and activating links', () => {
+    const expiredPro = {
+      type: 'pro',
+      startDate: daysFromNow(-31),
+      endDate: daysFromNow(-1),
+      autoRenew: false,
+    };
+    let urls = 0;
+    const newUrl = (): string => `https://example.com/plan-rules-${testCounter}-${++urls}`;
+
+    it('refuses a new link at the click limit, with a code clients can rely on', async () => {
+      const user = await seedUser();
+      await addClicks(user._id, 1000);
+
+      await expect(
+        linkService.shortenUrl(String(user._id), { originalUrl: newUrl() })
+      ).rejects.toMatchObject({
+        statusCode: 403,
+        code: 'CLICK_LIMIT_REACHED',
+        message: expect.stringContaining('limit of 1000 tracked clicks'),
+      });
+      expect(await Link.countDocuments({ userId: user._id })).toBe(0);
+    });
+
+    it('treats a paid plan whose access has ended as free at once', async () => {
+      const user = await seedUser({ plan: expiredPro, quota: { linksCreated: 50 } });
+      const userId = String(user._id);
+
+      await expect(linkService.shortenUrl(userId, { originalUrl: newUrl() })).rejects.toMatchObject({
+        code: 'LINK_LIMIT_REACHED',
+        message: expect.stringContaining('limit of 50 links'),
+      });
+
+      await User.updateOne({ _id: user._id }, { 'quota.linksCreated': 0 });
+      await expect(
+        linkService.shortenUrl(userId, { originalUrl: newUrl(), password: 'SecurePass123' })
+      ).rejects.toMatchObject({
+        statusCode: 403,
+        code: 'PASSWORD_PROTECTION_NOT_AVAILABLE',
+        message:
+          'Password protection is not available on your plan. Please upgrade to Pro or higher.',
+      });
+    });
+
+    it('keeps the paid plan while a renewal is late but within the grace period', async () => {
+      const user = await seedUser({
+        plan: { type: 'pro', startDate: daysFromNow(-33), endDate: daysFromNow(-3), autoRenew: true },
+        quota: { linksCreated: 50 },
+      });
+
+      const { link } = await linkService.shortenUrl(String(user._id), {
+        originalUrl: newUrl(),
+        password: 'SecurePass123',
+      });
+
+      expect(link.password).toBeDefined();
+    });
+
+    it('refuses to activate a link beyond the limit of the plan in force', async () => {
+      const user = await seedUser({ plan: expiredPro, quota: { linksCreated: 50 } });
+      const link = await seedLink(user._id as mongoose.Types.ObjectId, {
+        slug: `inactive-${testCounter}`,
+        isActive: false,
+      });
+
+      await expect(
+        linkService.toggleLinkStatus(String(link._id), String(user._id))
+      ).rejects.toMatchObject({
+        statusCode: 403,
+        code: 'LINK_LIMIT_REACHED',
+        message:
+          'You have reached your plan limit of 50 links. Please upgrade your plan to add more active links.',
+      });
+      expect((await Link.findById(link._id))?.isActive).toBe(false);
+    });
+
+    it('refuses a custom domain on a plan without one, and names the plan that has it', async () => {
+      const user = await seedUser();
+
+      await expect(
+        linkService.shortenUrl(String(user._id), { originalUrl: newUrl(), domain: 'go.example.org' })
+      ).rejects.toMatchObject({
+        statusCode: 403,
+        code: 'CUSTOM_DOMAIN_NOT_AVAILABLE',
+        message: 'Custom domains are not available on your plan. Please upgrade to Pro or higher.',
+      });
     });
   });
 });

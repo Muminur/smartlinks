@@ -1,7 +1,7 @@
 import Joi from 'joi';
 import { Request, Response, NextFunction } from 'express';
 import { ValidationError } from '../utils/errorHandler';
-import { completeDateRange } from './userAnalytics.validation';
+import { completeDateRange, withinRetention } from './userAnalytics.validation';
 import { setValidatedQuery } from './validateRequest';
 
 /**
@@ -201,7 +201,7 @@ export const validateLinkIdParam = (
  */
 export const validateDateRangeQuery = (
   req: Request,
-  _res: Response,
+  res: Response,
   next: NextFunction
 ): void => {
   try {
@@ -213,7 +213,7 @@ export const validateDateRangeQuery = (
       throw new ValidationError(error.details[0].message);
     }
 
-    setValidatedQuery(req, value);
+    setValidatedQuery(req, withinRetention(res, value));
     next();
   } catch (error) {
     next(error);
@@ -225,7 +225,7 @@ export const validateDateRangeQuery = (
  */
 export const validateTimelineQuery = (
   req: Request,
-  _res: Response,
+  res: Response,
   next: NextFunction
 ): void => {
   try {
@@ -237,7 +237,7 @@ export const validateTimelineQuery = (
       throw new ValidationError(error.details[0].message);
     }
 
-    setValidatedQuery(req, value);
+    setValidatedQuery(req, withinRetention(res, value));
     next();
   } catch (error) {
     next(error);
@@ -249,7 +249,7 @@ export const validateTimelineQuery = (
  */
 export const validateCompareLinksQuery = (
   req: Request,
-  _res: Response,
+  res: Response,
   next: NextFunction
 ): void => {
   try {
@@ -266,7 +266,7 @@ export const validateCompareLinksQuery = (
       value.linkIds = value.linkIds.split(',').map((id: string) => id.trim());
     }
 
-    setValidatedQuery(req, value);
+    setValidatedQuery(req, withinRetention(res, value));
     next();
   } catch (error) {
     next(error);
@@ -302,7 +302,7 @@ export const validatePaginationQuery = (
  */
 export const validateLinkAnalyticsQuery = (
   req: Request,
-  _res: Response,
+  res: Response,
   next: NextFunction
 ): void => {
   try {
@@ -320,7 +320,7 @@ export const validateLinkAnalyticsQuery = (
       throw new ValidationError(error.details[0].message);
     }
 
-    setValidatedQuery(req, value);
+    setValidatedQuery(req, withinRetention(res, value));
     next();
   } catch (error) {
     next(error);

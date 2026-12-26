@@ -227,15 +227,25 @@ export const getConfigController = asyncHandler(async (req, res) => {
 
 /** PUT /api/admin/config/:key */
 export const updateConfigController = asyncHandler(async (req, res) => {
-  const { value, type, description, category } = req.body;
+  const { value, type } = req.body;
   const config = await adminService.updateSystemConfig(
     getAdminId(req),
     getRequiredParam(req, 'key'),
     value,
-    { type, description, category },
+    { type },
     getContext(req)
   );
   send(res, { config }, 'Configuration updated successfully');
+});
+
+/** DELETE /api/admin/config/:key */
+export const deleteConfigController = asyncHandler(async (req, res) => {
+  const config = await adminService.deleteSystemConfig(
+    getAdminId(req),
+    getRequiredParam(req, 'key'),
+    getContext(req)
+  );
+  send(res, { config }, config ? 'Setting put back to its default' : 'Stored value removed');
 });
 
 // ==================== Backups ====================

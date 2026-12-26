@@ -3,6 +3,7 @@ import Link from '../models/link.model';
 import User from '../models/user.model';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { linkQrQuerySchema } from '../middleware/qr.validation';
+import { getEffectivePlan, getUpgradeHint } from '../services/planSeed.service';
 import { ApiResponse } from '../types';
 import {
   AppError,
@@ -27,7 +28,7 @@ const QR_CAPACITY: Record<ErrorCorrectionLevel, number> = { L: 2953, M: 2331, Q:
 
 /**
  * QR codes follow the same rules as those created along with a link: the
- * feature must be switched on and is not part of the free plan.
+ * feature must be switched on and be part of the plan the user has right now.
  */
 const assertQrAccess = async (req: Request): Promise<string> => {
   const userId = (req as AuthRequest).user?.id;
@@ -36,18 +37,22 @@ const assertQrAccess = async (req: Request): Promise<string> => {
   }
 
   if (!isQRCodeEnabled()) {
-    throw new AppError('QR code generation is disabled on this server', 503);
+    const error = new AppError('QR code generation is disabled on this server', 503);
+    error.code = 'QR_DISABLED';
+    throw error;
   }
 
-  const user = await User.findById(userId).select('plan.type').lean();
+  const user = await User.findById(userId).select('plan').lean();
   if (!user) {
     throw new NotFoundError('User not found');
   }
 
-  if ((user.plan?.type ?? 'free') === 'free') {
-    throw new ForbiddenError(
-      'QR codes are not available on your plan. Please upgrade to Pro or higher.'
+  if (!getEffectivePlan(user).limits.qrCode) {
+    const error = new ForbiddenError(
+      `QR codes are not available on your plan. ${getUpgradeHint((plan) => plan.qrCode)}`
     );
+    error.code = 'QR_NOT_AVAILABLE';
+    throw error;
   }
 
   return userId;

@@ -126,7 +126,7 @@ const registerShutdownHandlers = (server: http.Server): void => {
 const startServer = async (): Promise<void> => {
   try {
     await connectDB();
-    await attempt('Creating the default plans', ensureDefaultPlans);
+    await attempt('Preparing the plans', ensureDefaultPlans);
     await startCaching();
 
     const server = http.createServer(app);

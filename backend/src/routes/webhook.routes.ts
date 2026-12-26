@@ -5,6 +5,7 @@ import {
   getWebhookController,
   updateWebhookController,
   deleteWebhookController,
+  rotateWebhookSecretController,
   testWebhookController,
   getWebhookDeliveriesController,
   getWebhookEventsController,
@@ -57,6 +58,13 @@ router.put('/:id', updateWebhookController);
  * @access  Private
  */
 router.delete('/:id', deleteWebhookController);
+
+/**
+ * @route   POST /api/webhooks/:id/rotate-secret
+ * @desc    Replace the signing secret; the new one is in this response only
+ * @access  Private (owner)
+ */
+router.post('/:id/rotate-secret', rotateWebhookSecretController);
 
 /**
  * @route   POST /api/webhooks/:id/test

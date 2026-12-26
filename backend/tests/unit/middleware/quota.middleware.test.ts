@@ -346,57 +346,70 @@ describe('Quota Middleware', () => {
   });
 
   describe('requireFeature', () => {
-    it('should allow access if feature is available', async () => {
+    const DAY_MS = 24 * 60 * 60 * 1000;
+
+    /** Runs the middleware for a user as stored; a plan document saying otherwise is ignored */
+    const requireFor = async (
+      feature: Parameters<typeof requireFeature>[0],
+      user: object | null
+    ): Promise<Response> => {
       const req = mockRequest();
       (req as any).user = { id: 'user123', email: 'test@example.com', role: 'user' };
       const res = mockResponse();
-
       const User = (await import('../../../src/models/user.model')).default;
       const Plan = (await import('../../../src/models/plan.model')).default;
+      (User.findById as jest.Mock) = jest.fn().mockResolvedValue(user);
+      const storedPlan = { hasFeature: jest.fn().mockReturnValue(user === null) };
+      (Plan.findByTier as jest.Mock) = jest.fn().mockResolvedValue(storedPlan);
 
-      (User.findById as jest.Mock) = jest.fn().mockResolvedValue({
-        id: 'user123',
-        plan: { type: 'pro' },
-      });
-      (Plan.findByTier as jest.Mock) = jest.fn().mockResolvedValue({
-        hasFeature: jest.fn().mockReturnValue(true),
-      });
+      await requireFeature(feature)(req, res, mockNext);
 
-      const middleware = requireFeature('customSlugs');
-      await middleware(req, res, mockNext);
+      expect(Plan.findByTier).not.toHaveBeenCalled();
+      return res;
+    };
 
-      expect(mockNext).toHaveBeenCalledWith();
-    });
-
-    it('should reject if feature not available', async () => {
-      const req = mockRequest();
-      (req as any).user = { id: 'user123', email: 'test@example.com', role: 'user' };
-      const res = mockResponse();
-
-      const User = (await import('../../../src/models/user.model')).default;
-      const Plan = (await import('../../../src/models/plan.model')).default;
-
-      (User.findById as jest.Mock) = jest.fn().mockResolvedValue({
-        id: 'user123',
-        plan: { type: 'free' },
-      });
-      (Plan.findByTier as jest.Mock) = jest.fn().mockResolvedValue({
-        hasFeature: jest.fn().mockReturnValue(false),
-      });
-
-      const middleware = requireFeature('customSlugs');
-      await middleware(req, res, mockNext);
-
+    const expectRefusal = (res: Response, feature: string): void => {
+      expect(mockNext).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(402);
       expect(res.json).toHaveBeenCalledWith(
         expect.objectContaining({
           success: false,
-          error: expect.objectContaining({
-            code: 'FEATURE_NOT_AVAILABLE',
-            feature: 'customSlugs',
-          }),
+          error: expect.objectContaining({ code: 'FEATURE_NOT_AVAILABLE', feature }),
         })
       );
+    };
+
+    it('allows a feature that the plan table gives to the plan of the user', async () => {
+      await requireFor('passwordProtection', { id: 'user123', plan: { type: 'pro' } });
+
+      expect(mockNext).toHaveBeenCalledWith();
+    });
+
+    it('allows QR codes on the free plan', async () => {
+      await requireFor('qrCodes', { id: 'user123', plan: { type: 'free' } });
+
+      expect(mockNext).toHaveBeenCalledWith();
+    });
+
+    it('refuses a feature that the plan table does not give to the plan', async () => {
+      const res = await requireFor('passwordProtection', { id: 'user123', plan: { type: 'free' } });
+
+      expectRefusal(res, 'passwordProtection');
+    });
+
+    it('refuses the feature of a paid plan whose access has ended', async () => {
+      const res = await requireFor('passwordProtection', {
+        id: 'user123',
+        plan: { type: 'pro', endDate: new Date(Date.now() - DAY_MS), autoRenew: false },
+      });
+
+      expectRefusal(res, 'passwordProtection');
+    });
+
+    it('refuses when the user no longer exists', async () => {
+      const res = await requireFor('customSlugs', null);
+
+      expectRefusal(res, 'customSlugs');
     });
   });
 
@@ -443,14 +456,19 @@ describe('Quota Middleware', () => {
       const pastDate = new Date();
       pastDate.setMonth(pastDate.getMonth() - 1);
 
+      // As the service reports a paid plan whose access is over: the free plan applies,
+      // and the plan that ended is named beside it
       (subscriptionService.getCurrentSubscription as jest.Mock).mockResolvedValue({
-        plan: 'pro',
-        startDate: new Date(),
-        endDate: pastDate,
+        plan: 'free',
+        isActive: true,
+        startDate: pastDate,
+        endDate: null,
+        endedPlan: { plan: 'pro', name: 'Pro', endedAt: pastDate, wasTrial: false },
       });
 
       await requireActiveSubscription(req, res, mockNext);
 
+      expect(mockNext).not.toHaveBeenCalled();
       expect(res.status).toHaveBeenCalledWith(402);
       expect(res.json).toHaveBeenCalledWith(
         expect.objectContaining({

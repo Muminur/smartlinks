@@ -7,6 +7,10 @@ export interface IPlan {
   price: number;
   currency: string;
   billingCycle: 'monthly' | 'yearly';
+  /**
+   * A copy of the plan table in planSeed.service. The table is what the server enforces
+   * and what the API shows; the copy is brought in line with it at every start.
+   */
   features: {
     linksLimit: number;
     clicksLimit: number;
@@ -23,6 +27,7 @@ export interface IPlan {
     prioritySupport: boolean;
     teamMembers: number;
   };
+  /** Stored with every plan, but nothing enforces or shows these numbers */
   limits: {
     maxLinksPerDay: number;
     maxApiCalls: number;
@@ -40,7 +45,6 @@ export interface IPlan {
 export interface IPlanDocument extends IPlan, Document {
   isFree(): boolean;
   isPremium(): boolean;
-  hasFeature(feature: string): boolean;
 }
 
 // Plan model interface with static methods
@@ -219,12 +223,6 @@ PlanSchema.methods.isFree = function (): boolean {
 PlanSchema.methods.isPremium = function (): boolean {
   const plan = this as IPlanDocument;
   return ['pro', 'business', 'enterprise'].includes(plan.tier);
-};
-
-// Method to check if plan has a specific feature
-PlanSchema.methods.hasFeature = function (feature: string): boolean {
-  const plan = this as IPlanDocument;
-  return (plan.features as Record<string, unknown>)[feature] === true;
 };
 
 // Static method to get the free plan

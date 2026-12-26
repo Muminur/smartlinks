@@ -24,7 +24,20 @@ import {
 import { AuthRequest } from './auth.middleware';
 import { ForbiddenError, UnauthorizedError, ValidationError } from '../utils/errorHandler';
 
-export type AdminPermission = (typeof ADMIN_PERMISSION_SETS)['superadmin'][number];
+/**
+ * Permission to refund a payment. Only the super-admin set includes it: any other
+ * admin holds it only when it is in their own `adminPermissions` list.
+ */
+export const REFUND_PERMISSION = 'payments:refund';
+
+export type AdminPermission =
+  | (typeof ADMIN_PERMISSION_SETS)['superadmin'][number]
+  | typeof REFUND_PERMISSION;
+
+/** Everything a super admin may do */
+const SUPER_ADMIN_PERMISSIONS: readonly string[] = [
+  ...new Set<string>([...ADMIN_PERMISSION_SETS.superadmin, REFUND_PERMISSION]),
+];
 
 /** The calling admin, as stored in `res.locals.admin` by loadAdmin */
 export interface AdminProfile {
@@ -44,7 +57,7 @@ const getPermissions = (user: {
   isSuperAdmin?: boolean;
   adminPermissions?: string[];
 }): readonly string[] => {
-  if (user.isSuperAdmin) return ADMIN_PERMISSION_SETS.superadmin;
+  if (user.isSuperAdmin) return SUPER_ADMIN_PERMISSIONS;
   if (user.adminPermissions?.length) return user.adminPermissions;
   return ADMIN_PERMISSION_SETS.admin;
 };
@@ -88,8 +101,8 @@ export const loadAdmin = async (
 };
 
 /**
- * Require one of the permissions defined in ADMIN_PERMISSION_SETS.
- * Must run after `loadAdmin`.
+ * Require one of the permissions defined in ADMIN_PERMISSION_SETS, or the permission
+ * to refund. Must run after `loadAdmin`.
  */
 export const requirePermission = (permission: AdminPermission) => {
   return (_req: Request, res: Response, next: NextFunction): void => {
@@ -218,9 +231,10 @@ export const updateTicketSchema = Joi.object({
   .required();
 
 export const updateConfigSchema = Joi.object({
-  // Checked against the config's declared type by the SystemConfig model
+  // Checked by the definition of the setting it is for
   value: Joi.any().required(),
   type: Joi.string().valid(...CONFIG_VALUE_TYPES),
+  // Accepted from older clients and not used: both are fixed by the setting
   description: Joi.string().trim().max(500).allow(''),
   category: Joi.string().valid(...CONFIG_CATEGORIES),
 }).required();

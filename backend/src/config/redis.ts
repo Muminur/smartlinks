@@ -1,9 +1,20 @@
 import { createClient, RedisClientType } from 'redis';
 import { logger } from '../utils/logger';
 
+/** Longest wait for one connection attempt, and for Redis when the server starts */
+const CONNECT_TIMEOUT_MS = 5000;
+const RECONNECT_FIRST_DELAY_MS = 500;
+const RECONNECT_MAX_DELAY_MS = 30_000;
+
 let redisClient: RedisClientType | null = null;
-let redisEnabled = true; // Flag to track if Redis is available
-let connectionAttempted = false; // Track if connection was attempted
+
+/**
+ * What was last logged about the connection. A change is logged once: the attempts of
+ * an outage, which can last for hours, are not.
+ */
+let status: 'starting' | 'up' | 'down' = 'starting';
+let hasBeenUp = false;
+let downSince = 0;
 
 /**
  * Check if Redis is enabled via environment variable
@@ -18,141 +29,151 @@ const isRedisEnabled = (): boolean => {
 };
 
 /**
+ * The pause before the next attempt to connect, given the number of failed ones: twice
+ * as long every time, up to 30 s, for as long as the process runs. Each pause is cut by
+ * a random part of up to a quarter, so that the instances that lost Redis together do
+ * not all return in the same instant.
+ */
+const reconnectDelay = (retries: number): number => {
+  const delay = Math.min(RECONNECT_FIRST_DELAY_MS * 2 ** retries, RECONNECT_MAX_DELAY_MS);
+  return Math.round(delay * (0.75 + Math.random() * 0.25));
+};
+
+/** One line about an error, in which the credentials of the connection cannot appear */
+const describeError = (error: unknown, credentials: string[] = []): string => {
+  const { message, code, name } = (error ?? {}) as { message?: unknown; code?: unknown; name?: unknown };
+  // Node gives several failed addresses of one host as an error without a message
+  const text = [message, code, name].find((part) => typeof part === 'string' && part !== '');
+  return credentials
+    .reduce((line, secret) => line.split(secret).join('***'), String(text ?? 'unknown error'))
+    .replace(/\s+/g, ' ')
+    .slice(0, 200);
+};
+
+const connectionUp = (target: string): void => {
+  if (status === 'up') {
+    return;
+  }
+  const message = hasBeenUp
+    ? `Redis is back at ${target} after ${Math.round((Date.now() - downSince) / 1000)} s: caching and shared rate limits are active again`
+    : `Redis connected at ${target}: caching and shared rate limits are active`;
+  status = 'up';
+  hasBeenUp = true;
+  logger.info(message);
+};
+
+const connectionDown = (target: string, reason: string): void => {
+  if (status === 'down') {
+    return;
+  }
+  const what = status === 'up' ? 'Redis connection lost' : `Redis is not reachable at ${target}`;
+  status = 'down';
+  downSince = Date.now();
+  logger.warn(
+    `${what} (${reason}). Serving without cache and with rate limits per process; reconnecting in the background`
+  );
+};
+
+/**
  * Connect to Redis with graceful degradation
  * Returns RedisClientType if successful, null if Redis is unavailable
  * App will continue to function without Redis (caching will be disabled)
+ *
+ * The call waits for the first attempt only. A connection that could not be made, or
+ * that is lost later, is retried in the background until the process ends, and
+ * getRedisClient() returns the client again as soon as it is there.
  */
 export const connectRedis = async (): Promise<RedisClientType | null> => {
-  connectionAttempted = true;
-
   // Check if Redis is explicitly disabled
   if (!isRedisEnabled()) {
     logger.info('Redis is disabled via REDIS_ENABLED environment variable');
     logger.info('Application will run without caching');
-    redisEnabled = false;
     return null;
   }
 
+  const redisURL = process.env.REDIS_URL;
+
+  if (!redisURL) {
+    logger.warn('REDIS_URL environment variable is not set.');
+    logger.warn('Redis caching will be disabled. Set REDIS_URL in your .env file to enable caching.');
+    return null;
+  }
+
+  // One connection per process: it finds its way back by itself
+  if (redisClient) {
+    return getRedisClient();
+  }
+
+  let client: RedisClientType;
+  let target: string;
+  let credentials: string[];
   try {
-    const redisURL = process.env.REDIS_URL;
-
-    if (!redisURL) {
-      logger.warn('REDIS_URL environment variable is not set.');
-      logger.warn('Redis caching will be disabled. Set REDIS_URL in your .env file to enable caching.');
-      redisEnabled = false;
-      return null;
-    }
-
-    // Parse Redis URL to extract connection details
     const url = new URL(redisURL);
-    const password = url.password || undefined;
-    const database = url.pathname ? parseInt(url.pathname.slice(1)) : 0;
-
+    const database = Number.parseInt(url.pathname.slice(1), 10) || 0;
     // Never log the URL itself: it can contain credentials
-    logger.info(
-      `Attempting to connect to Redis at ${url.hostname}:${url.port || 6379}/${database || 0}...`
-    );
+    target = `${url.hostname}:${url.port || 6379}/${database}`;
+    credentials = [url.password, url.username]
+      .flatMap((part) => [part, decodeURIComponent(part)])
+      .filter(Boolean);
 
-    // Configure Redis client options with shorter timeouts for faster failure
-    const redisOptions = {
+    client = createClient({
       url: redisURL,
-      password: password,
-      database: database,
+      password: url.password || undefined,
+      database,
       socket: {
-        connectTimeout: 5000, // 5 seconds connection timeout (reduced from 30s)
-        reconnectStrategy: (retries: number) => {
-          // Limit reconnection attempts in development
-          if (retries > 3) {
-            logger.warn('Redis reconnection failed after 3 attempts. Disabling Redis.');
-            redisEnabled = false;
-            return new Error('Max reconnection attempts reached');
-          }
-          const delay = Math.min(retries * 1000, 5000);
-          logger.debug(`Redis reconnecting in ${delay / 1000}s... (attempt ${retries})`);
-          return delay;
-        },
+        connectTimeout: CONNECT_TIMEOUT_MS,
+        reconnectStrategy: reconnectDelay,
         keepAlive: true, // Enable TCP keep-alive
       },
-      // Retry on commands
       commandsQueueMaxLength: 1000,
       disableOfflineQueue: true, // Don't queue commands when disconnected
-    };
-
-    redisClient = createClient(redisOptions);
-
-    // Event handlers with graceful degradation
-    redisClient.on('error', (err) => {
-      logger.warn('Redis Client Error:', err.message);
-      logger.debug('Application continues without caching');
-      redisEnabled = false;
     });
-
-    redisClient.on('connect', () => {
-      logger.info('Redis Client Connected');
-      redisEnabled = true;
-    });
-
-    redisClient.on('ready', () => {
-      logger.info('Redis Client Ready - Caching enabled');
-      redisEnabled = true;
-    });
-
-    redisClient.on('end', () => {
-      logger.warn('Redis Client Disconnected - Caching disabled');
-      redisEnabled = false;
-    });
-
-    redisClient.on('reconnecting', () => {
-      logger.debug('Redis Client Reconnecting...');
-    });
-
-    // Attempt connection with limited retries
-    let retries = 2; // Reduced from 5 for faster failure
-    let lastError: unknown;
-
-    while (retries > 0) {
-      try {
-        await redisClient.connect();
-        logger.info(`✓ Redis connected successfully to ${url.hostname}:${url.port}`);
-        logger.info('✓ Caching layer is active');
-        redisEnabled = true;
-        return redisClient;
-      } catch (err) {
-        lastError = err;
-        retries--;
-        if (retries > 0) {
-          const delay = 2000; // Fixed 2s delay between retries
-          logger.debug(`Redis connection failed. Retrying in ${delay / 1000}s... (${retries} retries left)`);
-          await new Promise((resolve) => setTimeout(resolve, delay));
-        }
-      }
-    }
-
-    // If we get here, all retries failed
-    throw lastError;
-  } catch (error: unknown) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    logger.warn('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-    logger.warn('Redis Connection Failed');
-    logger.warn('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-    logger.warn(`Reason: ${errorMessage}`);
-    logger.warn('');
-    logger.warn('Application will continue WITHOUT caching:');
-    logger.warn('  • Link redirects will query MongoDB directly');
-    logger.warn('  • Analytics will be calculated in real-time');
-    logger.warn('  • Performance may be reduced');
-    logger.warn('');
-    logger.warn('To enable caching:');
-    logger.warn('  1. Start Redis server locally: redis-server');
-    logger.warn('  2. Or install Redis: brew install redis (macOS)');
-    logger.warn('  3. Or set REDIS_ENABLED=false to silence this warning');
-    logger.warn('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
-    logger.warn('');
-
-    redisEnabled = false;
-    redisClient = null;
+  } catch (error) {
+    logger.warn(`REDIS_URL cannot be used (${describeError(error)}). Application will run without caching`);
     return null;
   }
+
+  redisClient = client;
+  status = 'starting';
+  hasBeenUp = false;
+
+  client.on('ready', () => {
+    if (redisClient === client) {
+      connectionUp(target);
+    }
+  });
+  // The client reports every failed attempt here
+  client.on('error', (error: unknown) => {
+    if (redisClient !== client) {
+      return;
+    }
+    const reason = describeError(error, credentials);
+    if (client.isReady) {
+      logger.warn(`Redis client error: ${reason}`);
+    } else {
+      connectionDown(target, reason);
+    }
+  });
+
+  await new Promise<void>((resolve) => {
+    // A server that accepts the connection and then says nothing fails no attempt
+    const timer = setTimeout(() => {
+      if (redisClient === client && status === 'starting') {
+        connectionDown(target, `no answer within ${CONNECT_TIMEOUT_MS / 1000} s`);
+      }
+      resolve();
+    }, CONNECT_TIMEOUT_MS);
+    const settle = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    client.once('ready', settle);
+    client.once('error', settle);
+    // Settles when the connection is there, however long that takes, or when the client is closed
+    client.connect().then(settle, settle);
+  });
+
+  return getRedisClient();
 };
 
 /**
@@ -160,47 +181,33 @@ export const connectRedis = async (): Promise<RedisClientType | null> => {
  * Returns null if Redis is not connected (graceful degradation)
  * Callers should handle null and implement fallback logic
  */
-export const getRedisClient = (): RedisClientType | null => {
-  // If connection hasn't been attempted yet, log a warning
-  if (!connectionAttempted) {
-    logger.debug('Redis connection not yet attempted');
-    return null;
-  }
-
-  // If Redis is disabled or unavailable, return null
-  if (!redisEnabled || !redisClient) {
-    return null;
-  }
-
-  // Check if client is ready and open
-  if (!redisClient.isReady || !redisClient.isOpen) {
-    logger.debug('Redis client exists but is not ready/open');
-    return null;
-  }
-
-  return redisClient;
-};
+export const getRedisClient = (): RedisClientType | null => (redisClient?.isReady ? redisClient : null);
 
 /**
  * Check if Redis is available and ready to use
  */
-export const isRedisAvailable = (): boolean => {
-  return redisEnabled && redisClient !== null && redisClient.isReady && redisClient.isOpen;
-};
+export const isRedisAvailable = (): boolean => getRedisClient() !== null;
 
 /**
  * Disconnect from Redis gracefully
  */
 export const disconnectRedis = async (): Promise<void> => {
-  if (redisClient && redisClient.isOpen) {
-    try {
-      await redisClient.quit();
+  const client = redisClient;
+  if (!client) {
+    return;
+  }
+  // From here on, what happens to this client is no news about the connection
+  redisClient = null;
+
+  try {
+    if (client.isReady) {
+      await client.quit();
       logger.info('Redis disconnected gracefully');
-    } catch (error) {
-      logger.warn('Error disconnecting Redis:', error);
-    } finally {
-      redisClient = null;
-      redisEnabled = false;
+    } else if (client.isOpen) {
+      // A client that is reconnecting would go on for ever
+      client.destroy();
     }
+  } catch (error) {
+    logger.warn(`Error disconnecting Redis: ${describeError(error)}`);
   }
 };

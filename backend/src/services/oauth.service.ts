@@ -3,6 +3,7 @@ import axios from 'axios';
 import User, { IUserDocument } from '../models/user.model';
 import { config } from '../config/env';
 import { authService } from './auth.service';
+import { assertRegistrationOpen } from './systemSettings.service';
 import { logger } from '../utils/logger';
 import { AccountBannedError, UnauthorizedError } from '../utils/errorHandler';
 
@@ -270,6 +271,9 @@ class OAuthService {
         await authService.revokeAllSessions(String(user._id));
       }
     } else {
+      // Signing in through a provider creates accounts too
+      await assertRegistrationOpen();
+
       // Create new user
       user = new User({
         email: profile.email,

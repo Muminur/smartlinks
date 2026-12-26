@@ -1,10 +1,12 @@
 import axios from 'axios';
+import { Types } from 'mongoose';
 import {
   Webhook,
   WebhookDelivery,
   IWebhookDocument,
   WebhookEventType,
   MAX_RESPONSE_EXCERPT,
+  generateWebhookSecret,
 } from '../models/webhook.model';
 import { logger } from '../utils/logger';
 import { assertSafeUrl, assertSafeUrlResolved, failureReason, safeRequestConfig } from '../utils/safeHttp';
@@ -184,7 +186,7 @@ class WebhookService {
       const delay = this.retryDelays[attempt - 1] || this.retryDelays[this.retryDelays.length - 1];
       const timer = setTimeout(() => {
         this.retryTimers.delete(timer);
-        this.sendWebhook(webhook, payload, attempt + 1).catch((retryError) => {
+        this.retry(webhook._id as Types.ObjectId, payload, attempt + 1).catch((retryError) => {
           logger.error(`Webhook retry could not be recorded: ${webhook.name} (${this.errorName(retryError)})`);
         });
       }, delay);
@@ -192,6 +194,21 @@ class WebhookService {
       this.retryTimers.add(timer);
     } else {
       logger.error(`Webhook delivery failed after ${attempt} attempts: ${webhook.name}`);
+    }
+  }
+
+  /**
+   * Send a payload again, by the webhook as it is by now: signed with its current
+   * secret, to its current address, and not at all once it is deleted or switched off.
+   */
+  private async retry(
+    webhookId: Types.ObjectId,
+    payload: WebhookPayload,
+    attempt: number
+  ): Promise<void> {
+    const webhook = await Webhook.findOne({ _id: webhookId, isActive: true });
+    if (webhook) {
+      await this.sendWebhook(webhook, payload, attempt);
     }
   }
 
@@ -262,6 +279,25 @@ class WebhookService {
 
     if (webhook) {
       logger.info(`Webhook updated: ${webhook.name}`);
+    }
+
+    return webhook;
+  }
+
+  /**
+   * Replace the signing secret of a webhook. The old secret is gone with this one
+   * write: every delivery and retry sent from then on is signed with the new one.
+   * @returns The webhook with its new secret, or null if the user has no such webhook
+   */
+  async rotateSecret(webhookId: string, userId: string): Promise<IWebhookDocument | null> {
+    const webhook = await Webhook.findOneAndUpdate(
+      { _id: webhookId, userId },
+      { $set: { secret: generateWebhookSecret() } },
+      { new: true }
+    );
+
+    if (webhook) {
+      logger.info(`Webhook secret rotated: ${webhook.name}`);
     }
 
     return webhook;

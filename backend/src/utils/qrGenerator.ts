@@ -101,11 +101,13 @@ export const generateQRCodeBuffer = async (url: string): Promise<Buffer> => {
 };
 
 /**
- * Check if QR code generation is enabled
+ * Whether the server draws QR codes. They are part of every plan, so they are on unless
+ * the installation switches them off with QR_CODE_ENABLED=false; ENABLE_QR_CODES is an
+ * older name for the same switch. When both names are set, one `true` is enough.
  */
 export const isQRCodeEnabled = (): boolean => {
-  return (
-    process.env.QR_CODE_ENABLED === 'true' ||
-    process.env.ENABLE_QR_CODES === 'true'
+  const settings = [process.env.QR_CODE_ENABLED, process.env.ENABLE_QR_CODES].map((value) =>
+    value?.trim().toLowerCase()
   );
+  return settings.includes('true') || !settings.includes('false');
 };

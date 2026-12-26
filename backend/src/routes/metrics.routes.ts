@@ -7,6 +7,7 @@ import {
 } from '../controllers/metrics.controller';
 import { authenticateToken, authorizeRoles } from '../middleware/auth.middleware';
 import { UserRole } from '../types';
+import { createRateLimitStore } from '../middleware/rateLimiter';
 
 const router = Router();
 
@@ -15,6 +16,7 @@ const router = Router();
 const metricsLimiter = rateLimit({
   windowMs: 60 * 1000, // 1 minute
   max: 60,
+  store: createRateLimitStore('metrics'),
   standardHeaders: true,
   legacyHeaders: false,
   message: {

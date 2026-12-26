@@ -7,6 +7,7 @@ import { trackClick, isLegitimateClick } from '../middleware/clickTracking.middl
 import { isLinkServedOnHost } from '../services/domainHost.service';
 import { isOwnerBanned } from '../utils/linkOwner';
 import { getStringParam } from '../utils/requestParams';
+import { getReferrerUrl, toReferrerUrl } from '../utils/analytics.utils';
 
 // Link data interface for cached/fetched links
 export interface LinkData {
@@ -100,7 +101,7 @@ a { color: var(--accent); }
 const PAGE_CSS_HASH = createHash('sha256').update(PAGE_CSS).digest('base64');
 
 // JSON comes first so that clients without a preference, such as curl, get it
-const prefersHtml = (req: Request): boolean => req.accepts?.(['json', 'html']) === 'html';
+export const prefersHtml = (req: Request): boolean => req.accepts?.(['json', 'html']) === 'html';
 
 /**
  * Sends a self-contained page to a visitor. `main` is HTML: escape what goes into it.
@@ -136,18 +137,42 @@ ${main}
 </html>`);
 };
 
-/** Tells a visitor that a link leads nowhere, but not why */
-const sendDeadLinkPage = (res: Response, status: number): void => {
-  const [title, sentence] =
-    status === 404
-      ? ['Link not found', 'This link does not exist.']
-      : ['Link unavailable', 'This link is no longer available.'];
+/** What a visitor is told when no link opens. A dead link says that it is dead, but not why. */
+const STATUS_PAGES: Record<number, [title: string, sentence: string]> = {
+  400: ['Invalid link', 'This address is not a valid link.'],
+  404: ['Link not found', 'This link does not exist.'],
+  410: ['Link unavailable', 'This link is no longer available.'],
+  429: ['Too many requests', 'Too many requests. Please wait a moment and try again.'],
+  500: ['Something went wrong', 'This link could not be opened. Please try again later.'],
+};
+
+/** Tells a visitor why no link opened. A status without a page of its own is answered as 500. */
+export const sendStatusPage = (res: Response, status: number): void => {
+  const known = status in STATUS_PAGES ? status : 500;
+  const [title, sentence] = STATUS_PAGES[known];
   // Not from config, whose default is an address on the developer's machine
   const home = httpUrlOrUndefined(process.env.FRONTEND_URL);
   const homeLink = home
     ? `\n<a href="${escapeHtml(home)}" rel="noopener noreferrer">Go to the home page</a>`
     : '';
-  sendPage(res, status, { title, main: `<h1>${title}</h1>\n<p>${sentence}</p>${homeLink}` });
+  sendPage(res, known, { title, main: `<h1>${title}</h1>\n<p>${sentence}</p>${homeLink}` });
+};
+
+/**
+ * Answers a request for a link that fails: with a page in browsers, with `error` as JSON
+ * for everyone else. Headers that are set already, such as Retry-After, are kept.
+ */
+export const sendLinkError = (
+  req: Request,
+  res: Response,
+  status: number,
+  error: { code: string; message: string }
+): void => {
+  if (prefersHtml(req)) {
+    sendStatusPage(res, status);
+    return;
+  }
+  res.status(status).json({ success: false, error });
 };
 
 /** Relative address of the link, with the campaign parameters its click is recorded with */
@@ -182,6 +207,12 @@ const sendPasswordChallenge = (
     return;
   }
 
+  // The form is sent without a referrer, so it carries the one of this visit
+  const referrer = toReferrerUrl(getReferrerUrl(req));
+  const referrerField = referrer
+    ? `<input type="hidden" name="referrer" value="${escapeHtml(referrer)}">\n`
+    : '';
+
   sendPage(res, isPrompt ? 200 : status, {
     title: 'Password required',
     // Browsers apply form-action to the redirect that answers the form as well, so
@@ -190,7 +221,7 @@ const sendPasswordChallenge = (
     main: `<h1>This link is password protected</h1>
 ${link.title ? `<p>${escapeHtml(link.title)}</p>` : ''}
 <form method="post" action="${escapeHtml(getFormAction(req, link.slug))}">
-<p class="error" id="error" role="alert">${isPrompt ? '' : message}</p>
+${referrerField}<p class="error" id="error" role="alert">${isPrompt ? '' : message}</p>
 <label for="password">Password</label>
 <input id="password" name="password" type="password" autocomplete="off" aria-describedby="error" required autofocus>
 <button type="submit">Open link</button>
@@ -215,18 +246,12 @@ export const redirectController = async (req: Request, res: Response): Promise<v
   const slug = getStringParam(req, 'slug');
   const isFormPost = req.method === 'POST';
   const sendNotFound = () =>
-    prefersHtml(req) ? sendDeadLinkPage(res, 404) : sendLinkNotFound(res);
+    prefersHtml(req) ? sendStatusPage(res, 404) : sendLinkNotFound(res);
 
   try {
     // Validate slug parameter
     if (!slug || slug.length < 3) {
-      res.status(400).json({
-        success: false,
-        error: {
-          code: 'INVALID_SLUG',
-          message: 'Invalid link slug',
-        },
-      });
+      sendLinkError(req, res, 400, { code: 'INVALID_SLUG', message: 'Invalid link slug' });
       return;
     }
 
@@ -281,17 +306,9 @@ export const redirectController = async (req: Request, res: Response): Promise<v
       const latency = Date.now() - startTime;
       logger.warn(`Link validation failed: ${slug} - ${validationError.message} (${latency}ms)`);
 
-      if (prefersHtml(req)) {
-        sendDeadLinkPage(res, validationError.statusCode);
-        return;
-      }
-
-      res.status(validationError.statusCode).json({
-        success: false,
-        error: {
-          code: validationError.code,
-          message: validationError.message,
-        },
+      sendLinkError(req, res, validationError.statusCode, {
+        code: validationError.code,
+        message: validationError.message,
       });
       return;
     }
@@ -378,12 +395,9 @@ export const redirectController = async (req: Request, res: Response): Promise<v
     logger.error(`Error in redirectController for slug ${slug} (${latency}ms):`, error);
 
     // Don't expose internal errors to users
-    res.status(500).json({
-      success: false,
-      error: {
-        code: 'INTERNAL_ERROR',
-        message: 'An error occurred while processing your request. Please try again.',
-      },
+    sendLinkError(req, res, 500, {
+      code: 'INTERNAL_ERROR',
+      message: 'An error occurred while processing your request. Please try again.',
     });
   }
 };

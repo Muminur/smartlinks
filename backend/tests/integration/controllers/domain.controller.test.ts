@@ -173,7 +173,8 @@ describe('Domain Controller Integration Tests', () => {
         .expect(403);
 
       expect(response.body.success).toBe(false);
-      expect(response.body.error.message).toContain('Business and Enterprise plans');
+      expect(response.body.error.code).toBe('CUSTOM_DOMAINS_NOT_IN_PLAN');
+      expect(response.body.error.message).toContain('does not include custom domains');
     });
   });
 

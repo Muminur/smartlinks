@@ -11,8 +11,9 @@ const EMAIL = 'hardening-link-domain@example.com';
 let userId: string;
 const savedShortDomain = process.env.SHORT_DOMAIN;
 
-const create = (domain: unknown, owner: string | null = userId) =>
-  linkService.shortenUrl(owner, { originalUrl: 'https://example.com/a', domain: domain as string });
+const create = async (domain: unknown, owner: string | null = userId) =>
+  (await linkService.shortenUrl(owner, { originalUrl: 'https://example.com/a', domain: domain as string }))
+    .link;
 
 const addDomain = (fields: Record<string, unknown> = {}) =>
   Domain.create({ domain: 'go.mine.com', userId, isVerified: true, isActive: true, ...fields });
@@ -52,6 +53,45 @@ describe('custom domain of a link (item O)', () => {
   ])('refuses an %s own domain with 400', async (_name, fields) => {
     await addDomain(fields);
     await expect(create('go.mine.com')).rejects.toMatchObject({ statusCode: 400 });
+  });
+
+  // Whichever claim the database happens to return first, the answer is the same
+  describe.each([
+    ['an older account', '000000000000000000000001'],
+    ['a newer account', 'ffffffffffffffffffffffff'],
+  ])('when %s has claimed the hostname as well', (_name, id) => {
+    const other = new Types.ObjectId(id);
+    const notVerified = {
+      statusCode: 400,
+      message: 'This domain is not one of your verified, active domains',
+    };
+
+    it("accepts the caller's verified domain, whatever others have claimed", async () => {
+      await addDomain({ userId: other, isVerified: false });
+      await addDomain();
+      const link = await create('go.mine.com');
+      expect(link.domain).toBe('go.mine.com');
+    });
+
+    it("answers 400 while the caller's own claim is not verified", async () => {
+      await addDomain({ userId: other, isVerified: false });
+      await addDomain({ isVerified: false });
+      await expect(create('go.mine.com')).rejects.toMatchObject(notVerified);
+    });
+
+    it('answers 400 when only others have claimed it and nobody has verified it', async () => {
+      await addDomain({ userId: other, isVerified: false });
+      await expect(create('go.mine.com')).rejects.toMatchObject(notVerified);
+    });
+
+    it('answers 403 when another account has verified it, also to a caller with a claim', async () => {
+      await addDomain({ isVerified: false });
+      await addDomain({ userId: other });
+      await expect(create('go.mine.com')).rejects.toMatchObject({
+        statusCode: 403,
+        message: 'You do not have permission to use this domain',
+      });
+    });
   });
 
   it.each(['unknown.example.com', 'sub.go.mine.com', 'mine.com', 'go.mine.com/evil?', { $ne: null }])(

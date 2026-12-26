@@ -37,6 +37,7 @@ import Payment from '../../../src/models/payment.model';
 import PaymentLog from '../../../src/models/paymentLog.model';
 import Plan from '../../../src/models/plan.model';
 import User from '../../../src/models/user.model';
+import { hashIp } from '../../../src/utils/analytics.utils';
 import { ValidationError, NotFoundError, ForbiddenError } from '../../../src/utils/errorHandler';
 
 describe('PaymentService', () => {
@@ -906,8 +907,11 @@ describe('PaymentService', () => {
 
       expect(result).toHaveProperty('timestamp');
       expect(result.action).toBe('PAYMENT_INITIATED');
-      expect(result.ipAddress).toBe('127.0.0.1');
-      expect(PaymentLog.create).toHaveBeenCalled();
+      // The address is kept as a hash, like the addresses of visitors
+      expect(result.ipAddress).toBe(hashIp('127.0.0.1'));
+      expect(PaymentLog.create).toHaveBeenCalledWith(
+        expect.objectContaining({ ipAddress: hashIp('127.0.0.1') })
+      );
     });
   });
 

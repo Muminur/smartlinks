@@ -105,20 +105,9 @@ describe('redirect cache consistency (bug 5)', () => {
     expect(redis.store.has(KEY)).toBe(false);
   });
 
-  it('getLinkBySlug caches an entry the redirect can track clicks with', async () => {
-    redis.store.clear();
-    await linkService.getLinkBySlug('cached-link');
-    expect(JSON.parse(redis.store.get(KEY) as string)).toMatchObject({
-      _id: id,
-      userId: user.id,
-      slug: 'cached-link',
-      hasPassword: false,
-    });
-  });
-
   it('shortenUrl caches an entry the redirect can track clicks with', async () => {
     jest.spyOn(linkService, 'extractMetadata').mockResolvedValue({});
-    const link = await linkService.shortenUrl(null, {
+    const { link } = await linkService.shortenUrl(null, {
       originalUrl: 'https://example.com/new',
       customSlug: 'brand-new',
     });

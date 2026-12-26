@@ -34,12 +34,13 @@ export const shortenUrlPublicController = async (
       utm: undefined,
     };
 
-    // Create shortened link without authentication (userId is null)
-    const link = await linkService.shortenUrl(null, linkData);
+    // Without an account (userId is null) every request creates a link, so "duplicate"
+    // is always false here; it is sent to give both endpoints one shape
+    const { link, duplicate } = await linkService.shortenUrl(null, linkData);
 
     const response: ApiResponse = {
       success: true,
-      data: { link },
+      data: { link, duplicate },
       message: 'Link shortened successfully! Sign up for advanced features.',
     };
 
@@ -50,7 +51,8 @@ export const shortenUrlPublicController = async (
 };
 
 /**
- * Shorten a URL (Create a shortened link)
+ * Shorten a URL: 201 with the new link, or 200 with the link the user already has
+ * when the request asks for nothing that link lacks
  * POST /api/links/shorten
  */
 export const shortenUrlController = async (
@@ -88,19 +90,22 @@ export const shortenUrlController = async (
       utm: body.utm,
     };
 
-    // Create shortened link
-    const link = await linkService.shortenUrl(userId, linkData);
+    const { link, duplicate } = await linkService.shortenUrl(userId, linkData);
 
     // Invalidate user's link list cache
     await invalidateUserLinksCache(userId);
 
+    // A link the user already had is told apart from a new one by "duplicate" and by
+    // the status: 200, as nothing was created
     const response: ApiResponse = {
       success: true,
-      data: { link },
-      message: 'Link shortened successfully',
+      data: { link, duplicate },
+      message: duplicate
+        ? 'You have already shortened this address: this is your existing link'
+        : 'Link shortened successfully',
     };
 
-    res.status(201).json(response);
+    res.status(duplicate ? 200 : 201).json(response);
   } catch (error) {
     next(error);
   }
@@ -555,12 +560,18 @@ export const getLinkAnalyticsController = async (
       }
     }
 
-    // Get analytics summary
-    const analytics = await linkService.getLinkAnalyticsSummary(id, userId, start, end);
+    const { retention, ...analytics } = await linkService.getLinkAnalyticsSummary(
+      id,
+      userId,
+      start,
+      end
+    );
 
+    // Like the other analytics answers, this one says how much history the plan includes
     const response: ApiResponse = {
       success: true,
       data: { analytics },
+      retention: { ...retention, earliestDate: retention.earliestDate.toISOString() },
     };
 
     res.status(200).json(response);

@@ -9,7 +9,7 @@ import Plan from '../../../src/models/plan.model';
 import User, { IUserDocument } from '../../../src/models/user.model';
 import { authService } from '../../../src/services/auth.service';
 import { paymentService } from '../../../src/services/payment.service';
-import { ensureDefaultPlans } from '../../../src/services/planSeed.service';
+import { ensureDefaultPlans, getEffectivePlan } from '../../../src/services/planSeed.service';
 import { hashIp } from '../../../src/utils/analytics.utils';
 import { logger } from '../../../src/utils/logger';
 import { clearDatabase } from '../../helpers/db.helper';
@@ -224,12 +224,18 @@ describe('Billing over HTTP', () => {
     });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     const output = getLogOutput();
     for (const secret of [...SECRETS, 'X-Avangate-Authentication', 'SIGNATURE_SHA2_256', 'Zoë']) {
       expect(output).not.toContain(secret);
     }
     expect(output).not.toContain(clientIp);
+    // Nor is the address of a customer or sender kept in the billing records
+    const records = [
+      ...(await Payment.collection.find().toArray()),
+      ...(await PaymentLog.collection.find().toArray()),
+    ];
+    expect(JSON.stringify(records)).not.toContain(clientIp);
   });
 
   afterAll(async () => {
@@ -289,6 +295,130 @@ describe('Billing over HTTP', () => {
       expect(responses.map(({ status }) => status)).toEqual([503, 503, 503, 503]);
       expect(await Payment.countDocuments()).toBe(0);
     });
+  });
+
+  describe('the plans that are shown', () => {
+    type ShownPlan = { tier: string; price: number; name: string; features: Record<string, unknown> };
+    const shownPlans = async (user: TestUser): Promise<Record<string, ShownPlan>> => {
+      const response = await call(user, 'get', '/subscriptions/plans');
+      expect(response.status).toBe(200);
+      return Object.fromEntries(
+        (response.body.data.plans as ShownPlan[]).map((plan) => [plan.tier, plan])
+      );
+    };
+
+    it('are the rules that the server enforces', async () => {
+      const plans = await shownPlans(await createUser());
+
+      expect(
+        Object.values(plans).map(({ tier, price, features }) => [
+          tier,
+          price,
+          features.linksLimit,
+          features.clicksLimit,
+          features.customDomains,
+          features.analyticsRetention,
+          features.qrCodes,
+          features.passwordProtection,
+          features.customSlugs,
+          features.linkExpiration,
+        ])
+      ).toEqual([
+        ['free', 0, 50, 1000, 0, 30, true, false, true, true],
+        ['pro', 9, 1000, 50000, 1, 90, true, true, true, true],
+        ['business', 29, 10000, 500000, 10, 365, true, true, true, true],
+        // -1: no limit
+        ['enterprise', 99, -1, -1, -1, 730, true, true, true, true],
+      ]);
+      for (const tier of ['free', 'pro', 'business', 'enterprise'] as const) {
+        const { limits } = getEffectivePlan({ plan: { type: tier } });
+        const { features } = plans[tier];
+        expect(features.qrCodes).toBe(limits.qrCode);
+        expect(features.passwordProtection).toBe(limits.passwordProtection);
+        expect(features.customSlugs).toBe(limits.customSlug);
+        expect(features.analyticsRetention).toBe(limits.analyticsRetentionDays);
+        expect(features.linksLimit).toBe(limits.linksLimit === Infinity ? -1 : limits.linksLimit);
+        expect(features.clicksLimit).toBe(limits.clicksLimit === Infinity ? -1 : limits.clicksLimit);
+        expect(features.customDomains).toBe(
+          limits.customDomains === Infinity ? -1 : limits.customDomains
+        );
+      }
+      // Internal fields and numbers that nothing enforces are not part of the answer
+      for (const plan of Object.values(plans)) {
+        expect(Object.keys(plan)).not.toEqual(
+          expect.arrayContaining(['limits', 'twoCheckoutPlanId', 'stripePriceId', '__v'])
+        );
+      }
+    });
+
+    it('are the same for a database whose plans were stored under earlier rules', async () => {
+      // As the plan documents looked before QR codes on Free and a custom domain on Pro,
+      // with a name and a price that the operator has changed since
+      await Plan.collection.updateOne(
+        { tier: 'free' },
+        { $set: { 'features.qrCodes': false, 'features.linksLimit': 25 } }
+      );
+      await Plan.collection.updateOne(
+        { tier: 'pro' },
+        { $set: { 'features.customDomains': 0, price: 12.5, name: 'Professional' } }
+      );
+      const user = await createUser();
+
+      const plans = await shownPlans(user);
+      expect(plans.free.features).toMatchObject({ qrCodes: true, linksLimit: 50 });
+      expect(plans.pro).toMatchObject({ price: 12.5, name: 'Professional' });
+      expect(plans.pro.features).toMatchObject({ customDomains: 1 });
+
+      await User.updateOne(
+        { _id: user.id },
+        { plan: { type: 'pro', startDate: new Date(), endDate: new Date(Date.now() + 30 * DAY_MS) } }
+      );
+      const current = await call(user, 'get', '/subscriptions/current');
+      expect(current.body.data.subscription.planDetails).toMatchObject({
+        tier: 'pro',
+        price: 12.5,
+        name: 'Professional',
+        features: { customDomains: 1, qrCodes: true },
+      });
+      const usage = await call(user, 'get', '/subscriptions/usage');
+      expect(usage.body.data.usage.domains).toEqual({ used: 0, limit: 1, percentage: 0 });
+
+      // The next start brings the stored copy in line and keeps the operator's changes
+      await ensureDefaultPlans();
+      const stored = await Plan.findOne({ tier: 'pro' }).orFail();
+      expect(stored).toMatchObject({ price: 12.5, name: 'Professional' });
+      expect(stored.features.customDomains).toBe(1);
+      expect((await Plan.findOne({ tier: 'free' }).orFail()).features).toMatchObject({
+        qrCodes: true,
+        linksLimit: 50,
+      });
+      expect((await shownPlans(user)).pro).toMatchObject({ price: 12.5, name: 'Professional' });
+    });
+
+    it('charges the price that the operator has set', async () => {
+      await Plan.collection.updateOne({ tier: 'pro' }, { $set: { price: 12.5 } });
+      await ensureDefaultPlans();
+      const user = await createUser();
+
+      const { amount } = await checkout(user);
+
+      expect(amount).toBe(12.5);
+    });
+  });
+
+  it('keeps a hash of the address of the customer, never the address itself', async () => {
+    const user = await createUser();
+    const { paymentId } = await checkout(user);
+
+    const payment = await Payment.collection.findOne({ _id: (await loadPayment(paymentId))._id });
+    expect(payment?.metadata.ipAddress).toBe(hashIp(clientIp));
+    const logs = await PaymentLog.collection.find({ action: 'CHECKOUT_INITIATED' }).toArray();
+    expect(logs.map((log) => log.ipAddress)).toEqual([hashIp(clientIp)]);
+
+    // The sender of a notification, accepted or not, is recorded the same way
+    await sendIpn(ipnFields({ transactionId: 'TXN_1', amount: 9 }));
+    const rejected = await PaymentLog.collection.findOne({ action: 'WEBHOOK_REJECTED' });
+    expect(rejected?.ipAddress).toBe(hashIp(clientIp));
   });
 
   it('requires authentication everywhere except on the webhook', async () => {
@@ -556,6 +686,8 @@ describe('Billing over HTTP', () => {
     it('does not refund twice when two admins act at the same time', async () => {
       const user = await createUser();
       const admins = [await createUser('admin'), await createUser('admin')];
+      // Refunding takes the payments:refund permission, which super admins hold
+      await User.updateMany({ _id: { $in: admins.map(({ id }) => id) } }, { isSuperAdmin: true });
       const { paymentId } = await buy(user);
 
       const responses = await Promise.all(

@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction, RequestHandler } from 'express';
 import User from '../models/user.model';
-import Plan, { IPlan } from '../models/plan.model';
+import { IPlan } from '../models/plan.model';
+import { getEffectivePlan, getPlanFeatures } from '../services/planSeed.service';
 import { subscriptionService, QuotaType, QuotaDecision } from '../services/subscription.service';
 import { logger } from '../utils/logger';
 import { AuthRequest } from './auth.middleware';
@@ -151,7 +152,7 @@ export const quotaWarningHeaders = async (
 };
 
 /**
- * Require a feature of the user's plan
+ * Require a feature of the plan that the user has right now, as the plan table defines it
  *
  * @example
  * router.post('/bulk', authenticateToken, requireFeature('bulkOperations'), handler);
@@ -165,8 +166,7 @@ export const requireFeature = (feature: PlanFeature): RequestHandler => {
     }
     try {
       const user = await User.findById(userId);
-      const plan = user ? await Plan.findByTier(user.plan.type) : null;
-      if (!plan?.hasFeature(feature)) {
+      if (!user || getPlanFeatures(getEffectivePlan(user).tier)[feature] !== true) {
         sendUpgradeRequired(res, {
           code: 'FEATURE_NOT_AVAILABLE',
           feature,
@@ -195,9 +195,9 @@ export const requireActiveSubscription = async (
     return;
   }
   try {
-    const { plan, endDate, isActive } = await subscriptionService.getCurrentSubscription(userId);
-    const active = isActive ?? (!endDate || endDate.getTime() > Date.now());
-    if (plan !== 'free' && !active) {
+    // The service reports a lapsed paid plan as the free plan, with the plan that ended
+    const { endedPlan } = await subscriptionService.getCurrentSubscription(userId);
+    if (endedPlan) {
       sendUpgradeRequired(res, {
         code: 'SUBSCRIPTION_EXPIRED',
         message: 'Your subscription has expired. Please renew it to continue.',
@@ -224,8 +224,8 @@ export const requirePlanTier = (requiredTier: IPlan['tier']): RequestHandler => 
       return;
     }
     try {
-      const { plan, isActive } = await subscriptionService.getCurrentSubscription(userId);
-      const currentPlan = isActive === false ? 'free' : plan;
+      // The plan in force: the service reports a lapsed paid plan as the free plan
+      const { plan: currentPlan } = await subscriptionService.getCurrentSubscription(userId);
       if (TIER_RANK[currentPlan] < TIER_RANK[requiredTier]) {
         sendUpgradeRequired(res, {
           code: 'PLAN_TIER_REQUIRED',

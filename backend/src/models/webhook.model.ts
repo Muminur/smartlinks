@@ -5,6 +5,9 @@ import { assertSafeUrl } from '../utils/safeHttp';
 /** Longest part of a receiver's response kept in the delivery log */
 export const MAX_RESPONSE_EXCERPT = 500;
 
+/** A new signing secret: 64 hexadecimal characters from the system's random source */
+export const generateWebhookSecret = (): string => crypto.randomBytes(32).toString('hex');
+
 // Webhook event types
 export type WebhookEventType =
   | 'link.created'
@@ -164,7 +167,7 @@ WebhookSchema.index({ userId: 1, isActive: 1 });
 WebhookSchema.pre('validate', function (next) {
   const webhook = this as IWebhookDocument;
   if (webhook.isNew && !webhook.secret) {
-    webhook.secret = crypto.randomBytes(32).toString('hex');
+    webhook.secret = generateWebhookSecret();
   }
   next();
 });

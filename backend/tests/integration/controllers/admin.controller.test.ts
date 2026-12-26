@@ -19,6 +19,7 @@ import User, { ADMIN_PERMISSION_SETS } from '../../../src/models/user.model';
 import { authService } from '../../../src/services/auth.service';
 import { CacheService } from '../../../src/services/cache.service';
 import { invalidateDomainHostCache, isLinkServedOnHost } from '../../../src/services/domainHost.service';
+import { systemSettings } from '../../../src/services/systemSettings.service';
 import { websocketService } from '../../../src/services/websocket.service';
 import { logger } from '../../../src/utils/logger';
 
@@ -59,6 +60,7 @@ const ROUTES: Array<[Method, string, AdminKind[]]> = [
   ['get', '/audit-logs', FULL_ADMINS],
   ['get', '/config', FULL_ADMINS],
   ['put', '/config/:key', SUPER_ADMINS],
+  ['delete', '/config/:key', SUPER_ADMINS],
   ['get', '/backups', FULL_ADMINS],
   ['post', '/backups', FULL_ADMINS],
   ['post', '/backups/:backupId/restore', SUPER_ADMINS],
@@ -178,6 +180,8 @@ describe('Admin Controller Integration Tests', () => {
 
   beforeEach(async () => {
     await clearCollections();
+    // The settings were emptied behind the back of the instance that caches them
+    systemSettings.invalidate();
     await fs.rm(backupDir, { recursive: true, force: true });
 
     admins = {
@@ -392,14 +396,22 @@ describe('Admin Controller Integration Tests', () => {
       }
     });
 
-    it('should keep the type of an existing config', async () => {
+    it('should keep the type of a setting', async () => {
       const { token } = admins.superadmin;
-      expect((await call('put', '/config/max_links', token, { value: 5 })).status).toBe(200);
-      expect((await call('put', '/config/max_links', token, { value: '5' })).status).toBe(400);
+      const key = 'max_webhooks_per_user';
+      expect((await call('put', `/config/${key}`, token, { value: 5 })).status).toBe(200);
+      expect((await call('put', `/config/${key}`, token, { value: '5' })).status).toBe(400);
       expect(
-        (await call('put', '/config/max_links', token, { value: 'a', type: 'string' })).status
+        (await call('put', `/config/${key}`, token, { value: 'a', type: 'string' })).status
       ).toBe(400);
-      expect((await SystemConfig.getByKey('max_links'))?.value).toBe(5);
+      expect((await SystemConfig.getByKey(key))?.value).toBe(5);
+    });
+
+    it('should refuse a setting the server does not apply', async () => {
+      const res = await call('put', '/config/max_links', admins.superadmin.token, { value: 5 });
+      expect(res.status).toBe(400);
+      expect(res.body.error.code).toBe('UNKNOWN_SETTING');
+      expect(await SystemConfig.countDocuments()).toBe(0);
     });
   });
 
@@ -860,8 +872,9 @@ describe('Admin Controller Integration Tests', () => {
       await mutate('post', `/links/${link._id}/unflag`);
       await mutate('delete', `/links/${link._id}`);
       await mutate('patch', `/tickets/${ticket._id}`, { status: 'resolved', adminResponse: 'Done' });
-      await mutate('put', '/config/some_key', { value: true });
-      await mutate('put', '/config/some_key', { value: false });
+      await mutate('put', '/config/announcement', { value: 'Back at noon' });
+      await mutate('put', '/config/announcement', { value: 'Back at one' });
+      await mutate('delete', '/config/announcement');
       const created = await mutate('post', '/backups');
       const { backupId } = created.body.data.backup;
       await mutate('post', `/backups/${backupId}/restore`, { collections: ['system_configs'] });
@@ -877,8 +890,9 @@ describe('Admin Controller Integration Tests', () => {
         ['LINK_UNFLAGGED', String(link._id)],
         ['LINK_DELETED', String(link._id)],
         ['TICKET_UPDATED', String(ticket._id)],
-        ['CONFIG_CREATED', 'some_key'],
-        ['CONFIG_UPDATED', 'some_key'],
+        ['CONFIG_CREATED', 'announcement'],
+        ['CONFIG_UPDATED', 'announcement'],
+        ['CONFIG_DELETED', 'announcement'],
         ['BACKUP_CREATED', backupId],
         ['BACKUP_RESTORED', backupId],
         ['BACKUP_DELETED', backupId],

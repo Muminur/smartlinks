@@ -450,12 +450,12 @@ describe('Platform modules', () => {
       }
     });
 
-    it('applies the plan rule and the feature switch', async () => {
+    it('serves every plan, signed in, and follows the feature switch', async () => {
       const free = await createUser('free');
       const business = await createUser('business');
 
       await send('post', '/api/qr/generate').send({ url }).expect(401);
-      await send('post', '/api/qr/generate', free.auth).send({ url }).expect(403);
+      await send('post', '/api/qr/generate', free.auth).send({ url }).expect(200);
       await send('post', '/api/qr/generate', business.auth).send({ url }).expect(200);
 
       process.env.QR_CODE_ENABLED = 'false';
@@ -831,14 +831,14 @@ describe('Platform modules', () => {
       expect((await User.findById(user.id))?.quota.linksCreated).toBe(1);
     });
 
-    it('returns the existing link for a known URL without using quota', async () => {
+    it('reports a link the user already has as a duplicate, without using quota', async () => {
       const user = await createUser('pro', 'user', { linksCreated: 1 });
       const existing = await createLink(user.id, { title: 'Original' });
 
       const res = await send('post', path, user.auth)
         .send({
           links: [
-            { originalUrl: existing.originalUrl, title: 'Changed' },
+            { originalUrl: existing.originalUrl },
             { originalUrl: 'https://example.com/twice' },
             { originalUrl: 'https://example.com/twice' },
           ],
@@ -852,6 +852,37 @@ describe('Platform modules', () => {
       expect((await Link.findById(existing._id))?.title).toBe('Original');
       expect(await Link.countDocuments({ userId: user.id })).toBe(2);
       expect((await User.findById(user.id))?.quota.linksCreated).toBe(2);
+    });
+
+    it('creates the link a row asks for when the link the user has is not it', async () => {
+      const user = await createUser('pro', 'user', { linksCreated: 1 });
+      const existing = await createLink(user.id, { title: 'Original' });
+      const { originalUrl } = existing;
+
+      const res = await send('post', path, user.auth)
+        .send({
+          links: [
+            { originalUrl, customSlug: 'imported-promo' },
+            { originalUrl, title: 'Changed' },
+            { originalUrl, title: 'Original' },
+            { originalUrl, customSlug: 'imported-promo' },
+          ],
+        })
+        .expect(200);
+
+      const [named, retitled, same, namedAgain] = res.body.data.results;
+      expect(named).toMatchObject({ success: true, slug: 'imported-promo' });
+      expect(retitled.success).toBe(true);
+      for (const created of [named, retitled]) {
+        expect(created.duplicate).toBeUndefined();
+        expect(created.linkId).not.toBe(String(existing._id));
+      }
+      expect((await Link.findById(retitled.linkId))?.title).toBe('Changed');
+      expect(same).toMatchObject({ success: true, duplicate: true, linkId: String(existing._id) });
+      expect(namedAgain).toMatchObject({ success: true, duplicate: true, linkId: named.linkId });
+      expect((await Link.findById(existing._id))?.title).toBe('Original');
+      expect(await Link.countDocuments({ userId: user.id })).toBe(3);
+      expect((await User.findById(user.id))?.quota.linksCreated).toBe(3);
     });
 
     it('creates exactly as many links as the quota allows', async () => {

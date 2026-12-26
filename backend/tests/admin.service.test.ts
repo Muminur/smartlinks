@@ -18,6 +18,11 @@ describe('AdminService', () => {
     adminService = new AdminService();
   });
 
+  // Settings apply to the whole site: a value left behind would steer the suites that run later
+  afterAll(async () => {
+    await SystemConfig.deleteMany({});
+  });
+
   beforeEach(async () => {
     // Clear all collections
     await User.deleteMany({});
@@ -468,20 +473,30 @@ describe('AdminService', () => {
         expect(auditLog).not.toBeNull();
       });
 
-      it('should create config if it does not exist', async () => {
+      it('should store a setting that has no stored value yet', async () => {
         const result = await adminService.updateSystemConfig(
           adminUserId,
-          'new_feature_flag',
-          true,
-          {
-            type: 'boolean',
-            description: 'Enable new feature',
-            category: 'features',
-          }
+          'registration_enabled',
+          false,
+          { type: 'boolean' }
         );
 
-        expect(result.key).toBe('new_feature_flag');
-        expect(result.value).toBe(true);
+        expect(result).toMatchObject({ key: 'registration_enabled', value: false, applied: true });
+        expect(await AuditLog.findOne({ event: 'CONFIG_CREATED' })).not.toBeNull();
+      });
+
+      it('should refuse a setting the server does not apply', async () => {
+        await expect(
+          adminService.updateSystemConfig(adminUserId, 'new_feature_flag', true, { type: 'boolean' })
+        ).rejects.toMatchObject({ statusCode: 400, code: 'UNKNOWN_SETTING' });
+        expect(await SystemConfig.getByKey('new_feature_flag')).toBeNull();
+      });
+
+      it('should refuse a value the setting cannot have', async () => {
+        await expect(
+          adminService.updateSystemConfig(adminUserId, 'maintenance_mode', 'on')
+        ).rejects.toMatchObject({ statusCode: 400, code: 'INVALID_SETTING_VALUE' });
+        expect((await SystemConfig.getByKey('maintenance_mode'))?.value).toBe(false);
       });
     });
   });

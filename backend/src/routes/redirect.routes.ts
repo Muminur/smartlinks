@@ -1,12 +1,17 @@
-import express, { Request } from 'express';
+import express, { NextFunction, Request, Response } from 'express';
 import {
   redirectController,
   linkPreviewController,
   getRedirectStats,
   serveBotPage,
+  prefersHtml,
+  sendLinkError,
+  sendStatusPage,
 } from '../controllers/redirect.controller';
 import { detectBot, handleBot, isTrustedBot } from '../middleware/botDetection.middleware';
 import { authenticateToken, authorizeRoles } from '../middleware/auth.middleware';
+import { logFailure } from '../middleware/errorMiddleware';
+import { createRateLimitStore } from '../middleware/rateLimiter';
 import { UserRole } from '../types';
 import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import { hashIp } from '../utils/analytics.utils';
@@ -20,21 +25,22 @@ const router = express.Router();
  * Prevents abuse while allowing legitimate high-traffic links
  */
 const redirectLimiter = rateLimit({
+  store: createRateLimitStore('redirect'),
   windowMs: 1 * 60 * 1000, // 1 minute
   max: 100, // Max 100 requests per minute per IP
-  message: {
-    success: false,
-    error: {
-      code: 'RATE_LIMIT_EXCEEDED',
-      message: 'Too many requests. Please try again later.',
-    },
-  },
   standardHeaders: true,
   legacyHeaders: false,
   // Skip rate limiting for trusted bots
   skip: (req) => {
     const userAgent = req.headers['user-agent'] || '';
     return isTrustedBot(userAgent);
+  },
+  // Retry-After and the RateLimit-* headers are set by the time this runs
+  handler: (req, res) => {
+    sendLinkError(req, res, 429, {
+      code: 'RATE_LIMIT_EXCEEDED',
+      message: 'Too many requests. Please try again later.',
+    });
   },
 });
 
@@ -46,6 +52,7 @@ const PASSWORD_ATTEMPT_WINDOW_MS = 15 * 60 * 1000; // 15 minutes
  * expired or disabled must say so first.
  */
 const passwordAttemptLimiter = rateLimit({
+  store: createRateLimitStore('link-password'),
   windowMs: PASSWORD_ATTEMPT_WINDOW_MS,
   max: 10,
   standardHeaders: false,
@@ -67,6 +74,7 @@ const passwordAttemptLimiter = rateLimit({
  * Rate limiter for preview endpoint (less strict)
  */
 const previewLimiter = rateLimit({
+  store: createRateLimitStore('link-preview'),
   windowMs: 1 * 60 * 1000, // 1 minute
   max: 50, // Max 50 requests per minute per IP
   message: {
@@ -151,5 +159,30 @@ router.post(
   handleBot,
   redirectController
 );
+
+/** The status of an error that the request caused, as far as there is a page for it */
+const toPageStatus = (error: unknown): number => {
+  const { statusCode, status } = (error ?? {}) as { statusCode?: unknown; status?: unknown };
+  const code = typeof statusCode === 'number' ? statusCode : status;
+  if (typeof code !== 'number' || code < 400 || code > 499) {
+    return 500;
+  }
+  return code === 404 || code === 410 || code === 429 ? code : 400;
+};
+
+/**
+ * Failures on the way to a link that the controller never saw, such as an address that
+ * cannot be decoded or a middleware that threw. A browser gets a page. API clients, and
+ * the API routes of this router, are left to the error middleware and its JSON.
+ */
+router.use((error: unknown, req: Request, res: Response, next: NextFunction): void => {
+  const isLinkAddress = /^\/[^/]+\/?$/.test(req.path);
+  if (res.headersSent || !isLinkAddress || !prefersHtml(req)) {
+    next(error);
+    return;
+  }
+  logFailure(error, req);
+  sendStatusPage(res, toPageStatus(error));
+});
 
 export default router;

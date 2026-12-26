@@ -9,6 +9,7 @@ import {
   extractUtmParams,
   getGeolocation,
   getClientIp,
+  getReferrerUrl,
   dailyVisitorsKey,
 } from '../utils/analytics.utils';
 import { getRedisClient } from '../config/redis';
@@ -121,7 +122,7 @@ export const trackClick = async (
   try {
     // Extract request data
     const userAgent = req.headers['user-agent'] || '';
-    const referrerUrl = req.headers.referer || req.headers.referrer;
+    const referrerUrl = getReferrerUrl(req);
     const ip = getClientIp(req);
 
     // Check if request is from a bot (skip analytics for bots if configured)
@@ -144,7 +145,7 @@ export const trackClick = async (
     const location = getGeolocation(ip);
 
     // Parse referrer
-    const referrer = parseReferrer(referrerUrl as string);
+    const referrer = parseReferrer(referrerUrl);
 
     // Extract UTM parameters
     const utm = extractUtmParams(req);
@@ -300,13 +301,13 @@ export const batchTrackClicks = async (
     // Anonymous links are only counted, see trackClick
     const analyticsRecords = clicks.filter((click) => click.userId).map((click) => {
       const userAgent = click.req.headers['user-agent'] || '';
-      const referrerUrl = click.req.headers.referer || click.req.headers.referrer;
+      const referrerUrl = getReferrerUrl(click.req);
       const ip = getClientIp(click.req);
 
       const { device, os, browser } = parseUserAgent(userAgent);
       const hashedIp = hashIp(ip);
       const location = getGeolocation(ip);
-      const referrer = parseReferrer(referrerUrl as string);
+      const referrer = parseReferrer(referrerUrl);
       const utm = extractUtmParams(click.req);
 
       return {

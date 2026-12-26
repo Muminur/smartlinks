@@ -112,7 +112,7 @@ describe('failures are logged once', () => {
     });
 
     it('unexpected ones of an import are one error entry without the row', async () => {
-      jest.spyOn(linkService, 'checkDuplicateUrl').mockRejectedValue(new Error('database is down'));
+      jest.spyOn(linkService, 'findEquivalentLink').mockRejectedValue(new Error('database is down'));
       const originalUrl = 'https://example.com/?key=private-value';
 
       const res = await request(app).post('/batch/import').send({ links: [{ originalUrl }] }).expect(200);
@@ -142,7 +142,8 @@ describe('failures are logged once', () => {
     jest.spyOn(linkService, 'extractMetadata').mockResolvedValue({});
 
     const created = await request(app).post('/links').send({ originalUrl }).expect(201);
-    await request(app).post('/links').send({ originalUrl }).expect(201);
+    // The same again finds the link, which is logged as well
+    await request(app).post('/links').send({ originalUrl }).expect(200);
     await request(app).get(`/r/${created.body.data.link.slug}`).expect('Location', originalUrl);
     await request(app).get(`/qr/${created.body.data.link._id}`).expect(200);
 

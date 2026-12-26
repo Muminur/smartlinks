@@ -64,7 +64,8 @@ router.get(
 
 /**
  * @route   POST /api/links/shorten
- * @desc    Shorten a URL (create a shortened link)
+ * @desc    Shorten a URL: creates a link (201), or returns the link the user already
+ *          has when the request asks for nothing that link lacks (200, duplicate: true)
  * @access  Private
  * @body    originalUrl, customSlug, title, description, tags, expiresAt, maxClicks, password, domain, utm
  * @note   No rate limiting for authenticated users - they have plan-based quotas instead

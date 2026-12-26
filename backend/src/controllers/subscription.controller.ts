@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { getPlanFeatures } from '../services/planSeed.service';
 import { subscriptionService } from '../services/subscription.service';
 import { twoCheckoutService, GatewayNotConfiguredError } from '../services/twocheckout.service';
 import { PlanTier } from '../services/payment.service';
@@ -19,13 +20,19 @@ const getUserId = (req: Request): string => {
   return String(id);
 };
 
-/** Plan without gateway identifiers */
+/**
+ * A plan as customers see it. Name and price come from the stored plan. The features are
+ * those of the plan table that the server enforces (-1: no limit), so that what is shown
+ * cannot differ from what applies. Gateway identifiers and the stored numbers that
+ * nothing enforces are left out.
+ */
 const toPublicPlan = (plan: IPlanDocument): Record<string, unknown> => {
   const plain: Record<string, unknown> = { ...plan.toJSON() };
   delete plain.stripePriceId;
   delete plain.twoCheckoutPlanId;
+  delete plain.limits;
   delete plain.__v;
-  return plain;
+  return { ...plain, features: getPlanFeatures(plan.tier) };
 };
 
 /**

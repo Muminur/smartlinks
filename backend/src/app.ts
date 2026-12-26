@@ -15,7 +15,9 @@ import {
 } from './middleware/rateLimiter';
 import { metricsMiddleware } from './middleware/metrics.middleware';
 import { cdnMiddleware } from './middleware/cdn.middleware';
+import { maintenanceGate } from './middleware/maintenance.middleware';
 import routes from './routes';
+import settingsRoutes from './routes/settings.routes';
 import redirectRoutes from './routes/redirect.routes';
 
 const app: Application = express();
@@ -83,6 +85,13 @@ app.set('trust proxy', parseTrustProxy(process.env.TRUST_PROXY));
 
 // Apply rate limiting to API routes only
 app.use('/api/', apiLimiter);
+
+// While the maintenance_mode setting is on, only signing in, the admin console and
+// health checks answer. Short links, which are not under /api, keep redirecting.
+app.use('/api', maintenanceGate);
+
+// Settings that are no secret: the announcement, and whether accounts can be created
+app.use('/api/settings', settingsRoutes);
 
 // API routes (mounted under /api prefix)
 app.use('/api', routes);

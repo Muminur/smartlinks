@@ -7,7 +7,8 @@ import User, { IUserDocument } from '../models/user.model';
 import { config } from '../config/env';
 import { twoCheckoutService, IPNPayload } from './twocheckout.service';
 import { emailService } from './email.service';
-import { getPlanLimits, GRACE_PERIOD_DAYS } from './planSeed.service';
+import { getStoredLimits, GRACE_PERIOD_DAYS } from './planSeed.service';
+import { hashIp } from '../utils/analytics.utils';
 import { logger } from '../utils/logger';
 import {
   ConflictError,
@@ -43,6 +44,7 @@ export interface CheckoutOptions {
   billingDetails?: IPayment['billingDetails'];
   successUrl?: string;
   cancelUrl?: string;
+  /** As received from the client; the records keep a hash of it */
   ipAddress?: string;
   userAgent?: string;
 }
@@ -108,9 +110,17 @@ export interface CreatePaymentLogData {
   userId?: string;
   action: PaymentLogAction;
   details?: Record<string, unknown>;
+  /** As received from the client; the entry keeps a hash of it */
   ipAddress?: string;
   userAgent?: string;
 }
+
+/**
+ * An address as the billing records keep it: hashed like the addresses of visitors, so
+ * that records from one address can be told to belong together without naming it.
+ */
+const toStoredIp = (ipAddress?: string): string | undefined =>
+  ipAddress ? hashIp(ipAddress) : undefined;
 
 /** Subscription facts that are not stored on the user document */
 export interface SubscriptionState {
@@ -244,7 +254,7 @@ class PaymentService {
         name: options.billingDetails?.name || user.name,
         email: options.billingDetails?.email || user.email,
       },
-      metadata: { ipAddress: options.ipAddress, userAgent: options.userAgent },
+      metadata: { ipAddress: toStoredIp(options.ipAddress), userAgent: options.userAgent },
     });
 
     const paymentId = String(payment._id);
@@ -729,7 +739,7 @@ class PaymentService {
       userId: data.userId ? new Types.ObjectId(data.userId) : undefined,
       action: data.action,
       details: data.details || {},
-      ipAddress: data.ipAddress?.slice(0, 45),
+      ipAddress: toStoredIp(data.ipAddress),
       userAgent: data.userAgent?.slice(0, 500),
       timestamp: new Date(),
     };
@@ -793,7 +803,7 @@ class PaymentService {
    * Move one user to the free plan, unless the period was renewed in the meantime
    */
   async expireSubscription(userId: string, endDate: Date): Promise<boolean> {
-    const limits = await this.getFreeLimits();
+    const limits = getStoredLimits('free');
     const result = await User.updateOne(
       { _id: userId, 'plan.type': { $ne: 'free' }, 'plan.endDate': endDate },
       {
@@ -804,7 +814,7 @@ class PaymentService {
           'plan.autoRenew': false,
           'quota.linksLimit': limits.linksLimit,
           'quota.clicksLimit': limits.clicksLimit,
-          'quota.domainsLimit': limits.customDomains,
+          'quota.domainsLimit': limits.domainsLimit,
         },
       }
     );
@@ -989,9 +999,8 @@ class PaymentService {
     user.plan.startDate = startDate;
     user.plan.endDate = addBillingCycle(startDate, plan.billingCycle);
     user.plan.autoRenew = true;
-    user.quota.linksLimit = plan.features.linksLimit;
-    user.quota.clicksLimit = plan.features.clicksLimit;
-    user.quota.domainsLimit = plan.features.customDomains;
+    // A record of the tier's limits; decisions read the plan table
+    Object.assign(user.quota, getStoredLimits(plan.tier));
     await user.save();
 
     await this.logSafely({
@@ -1103,14 +1112,11 @@ class PaymentService {
       return;
     }
 
-    const limits = await this.getFreeLimits();
     user.plan.type = 'free';
     user.plan.startDate = new Date();
     user.plan.endDate = undefined;
     user.plan.autoRenew = false;
-    user.quota.linksLimit = limits.linksLimit;
-    user.quota.clicksLimit = limits.clicksLimit;
-    user.quota.domainsLimit = limits.customDomains;
+    Object.assign(user.quota, getStoredLimits('free'));
     await user.save();
 
     await this.logSafely({
@@ -1119,13 +1125,6 @@ class PaymentService {
       action: 'SUBSCRIPTION_EXPIRED',
       details: { reason: 'refund' },
     });
-  }
-
-  private async getFreeLimits(): Promise<
-    Pick<IPlan['features'], 'linksLimit' | 'clicksLimit' | 'customDomains'>
-  > {
-    const plan = await Plan.findOne({ tier: 'free' });
-    return plan ? plan.features : getPlanLimits('free');
   }
 
   /** Atomically reserves the refund so two admins cannot issue it twice */

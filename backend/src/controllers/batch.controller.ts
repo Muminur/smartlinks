@@ -48,7 +48,7 @@ interface ImportRowResult {
   linkId?: string;
   slug?: string;
   shortUrl?: string;
-  /** The URL was already shortened: this is the existing link, unchanged */
+  /** The user already had this link: it is reported as it is, and nothing was created */
   duplicate?: boolean;
   error?: BatchItemError;
 }
@@ -228,8 +228,6 @@ const isDuplicateKey = (error: unknown): boolean => (error as { code?: unknown }
  * Create links from a list, one at a time and in order
  */
 const importRows = async (userId: string, rows: unknown[]): Promise<ImportRowResult[]> => {
-  const startedAt = new Date();
-  const seen = new Set<string>();
   const results: ImportRowResult[] = [];
   let quotaError: BatchItemError | undefined;
 
@@ -245,19 +243,17 @@ const importRows = async (userId: string, rows: unknown[]): Promise<ImportRowRes
         throw new ValidationError(invalid.details.map((detail) => detail.message).join(', '));
       }
 
-      // Like single creation, this returns the existing link for a known URL
-      const link = await importService.shortenUrl(userId, value as CreateLinkData);
-      const linkId = String(link._id);
-      const isExisting = seen.has(linkId) || (link.createdAt ?? startedAt) < startedAt;
-      seen.add(linkId);
+      // Like single creation, this returns the link the user already has, if the row
+      // asks for nothing else
+      const { link, duplicate } = await importService.shortenUrl(userId, value as CreateLinkData);
 
       results.push({
         index,
         success: true,
-        linkId,
+        linkId: String(link._id),
         slug: link.slug,
         shortUrl: link.shortUrl,
-        ...(isExisting && { duplicate: true }),
+        ...(duplicate && { duplicate: true }),
       });
     } catch (cause) {
       const error = isDuplicateKey(cause)

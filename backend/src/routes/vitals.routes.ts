@@ -2,6 +2,7 @@ import express, { Router, Request, Response, NextFunction } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { recordVitalController, getVitalsController } from '../controllers/vitals.controller';
 import { authenticateToken, authorizeRoles } from '../middleware/auth.middleware';
+import { createRateLimitStore } from '../middleware/rateLimiter';
 import { validateRequest } from '../middleware/validateRequest';
 import { vitalsSchema } from '../middleware/vitals.validation';
 import { UserRole } from '../types';
@@ -15,6 +16,7 @@ const MAX_BODY_BYTES = 8 * 1024;
  * Rate limiter for anonymous reports: a page view sends about five
  */
 const vitalsLimiter = rateLimit({
+  store: createRateLimitStore('vitals'),
   windowMs: 60 * 1000, // 1 minute
   max: 120,
   standardHeaders: true,

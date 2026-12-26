@@ -5,6 +5,7 @@ import {
   bulkBanUsersController,
   createBackupController,
   deleteBackupController,
+  deleteConfigController,
   deleteLinkController,
   deleteUserController,
   flagLinkController,
@@ -43,6 +44,7 @@ import {
   updateConfigSchema,
   updateTicketSchema,
 } from '../middleware/admin.validation';
+import { createRateLimitStore } from '../middleware/rateLimiter';
 import { validateRequest } from '../middleware/validateRequest';
 import { UserRole } from '../types';
 
@@ -61,6 +63,7 @@ router.use(extractUserId, loadAdmin, authorizeRoles(UserRole.ADMIN));
  * Rate limiter for backup operations, which read or write whole collections
  */
 const backupLimiter = rateLimit({
+  store: createRateLimitStore('admin-backup'),
   windowMs: 15 * 60 * 1000, // 15 minutes
   max: 10,
   handler: (_req: Request, res: Response): void => {
@@ -82,8 +85,9 @@ router.get('/stats', getStatsController);
 router.get('/health', getHealthController);
 router.get('/analytics', getAnalyticsController);
 
-// Payments. ADMIN_PERMISSION_SETS has no payments permission; audit:read is the
-// one held by full admins but not by the support and moderator sets.
+// Payments. Reading them has no permission of its own in ADMIN_PERMISSION_SETS;
+// audit:read is the one held by full admins but not by the support and moderator
+// sets. Refunding has: payments:refund, on the refund route.
 router.get('/revenue', requirePermission('audit:read'), getRevenueController);
 router.get('/payments', requirePermission('audit:read'), getPaymentsController);
 
@@ -159,7 +163,7 @@ router.patch(
 // Audit log
 router.get('/audit-logs', requirePermission('audit:read'), getAuditLogsController);
 
-// System configuration. Updating is reserved for super admins by
+// The settings the server applies. Changing them is reserved for super admins by
 // ADMIN_PERMISSION_SETS.
 router.get('/config', requirePermission('config:read'), getConfigController);
 router.put(
@@ -167,6 +171,12 @@ router.put(
   requirePermission('config:update'),
   validateRequest({ params: configKeyParamSchema, body: updateConfigSchema }),
   updateConfigController
+);
+router.delete(
+  '/config/:key',
+  requirePermission('config:update'),
+  validateRequest({ params: configKeyParamSchema }),
+  deleteConfigController
 );
 
 // Backups. Restoring is reserved for super admins by ADMIN_PERMISSION_SETS;

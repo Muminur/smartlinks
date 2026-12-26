@@ -2,8 +2,10 @@ import { Types } from 'mongoose';
 import Analytics from '../../../src/models/analytics.model';
 import Domain from '../../../src/models/domain.model';
 import PaymentLog from '../../../src/models/paymentLog.model';
+import Plan from '../../../src/models/plan.model';
 import User, { IUserDocument } from '../../../src/models/user.model';
 import { paymentService } from '../../../src/services/payment.service';
+import { DEFAULT_PLANS } from '../../../src/services/planSeed.service';
 import { subscriptionService } from '../../../src/services/subscription.service';
 import { clearDatabase } from '../../helpers/db.helper';
 
@@ -34,10 +36,10 @@ describe('Subscription usage', () => {
   beforeEach(clearDatabase);
   afterAll(clearDatabase);
 
-  it('counts the clicks and domains of the user, and ignores the stale counters', async () => {
+  it('counts the clicks and domains of the user, and ignores the counters and limits stored with them', async () => {
     const user = await createUser(
       { type: 'business', startDate: daysFromNow(-10), endDate: daysFromNow(20), autoRenew: true },
-      { linksCreated: 3, linksLimit: 10, clicksTracked: 99, clicksLimit: 4, domainsUsed: 9, domainsLimit: 10 }
+      { linksCreated: 3, linksLimit: 10, clicksTracked: 99, clicksLimit: 4, domainsUsed: 9, domainsLimit: 3 }
     );
     const other = await createUser();
     await addClicks(user._id, [daysFromNow(-1), daysFromNow(-9), daysFromNow(-11)]);
@@ -48,9 +50,10 @@ describe('Subscription usage', () => {
 
     const usage = await subscriptionService.getUsageStatistics(String(user._id));
 
+    // The limits are those of the plan table, which is what the server enforces
     expect(usage).toMatchObject({
-      links: { used: 3, limit: 10, percentage: 30 },
-      clicks: { used: 2, limit: 4, percentage: 50 },
+      links: { used: 3, limit: 10000, percentage: 0 },
+      clicks: { used: 2, limit: 500000, percentage: 0 },
       domains: { used: 2, limit: 10, percentage: 20 },
       plan: 'business',
       periodStart: user.plan.startDate,
@@ -93,35 +96,93 @@ describe('Subscription usage', () => {
     expect(usage.periodStart.getTime()).toBeLessThan(Date.now());
   });
 
-  it('applies the free limits to an expired plan before the expiry job has run', async () => {
+  it('applies the free plan to an expired plan before the expiry job has run', async () => {
+    const endDate = daysFromNow(-1);
     const user = await createUser(
-      { type: 'pro', startDate: daysFromNow(-31), endDate: daysFromNow(-1), autoRenew: false },
-      { linksCreated: 60, linksLimit: 1000, clicksLimit: 50000 }
+      { type: 'pro', startDate: daysFromNow(-31), endDate, autoRenew: false },
+      { linksCreated: 60, linksLimit: 1000, clicksLimit: 50000, domainsLimit: 1 }
     );
+    // Only the clicks since the paid access ended count against the free plan
+    await addClicks(user._id, [daysFromNow(-2), daysFromNow(-2), new Date()]);
+
     const usage = await subscriptionService.getUsageStatistics(String(user._id));
-    expect(usage.plan).toBe('free');
-    expect(usage.links.limit).toBe(50);
+
+    expect(usage).toMatchObject({
+      plan: 'free',
+      periodStart: endDate,
+      links: { used: 60, limit: 50, percentage: 120 },
+      clicks: { used: 1, limit: 1000, percentage: 0 },
+      domains: { used: 0, limit: 0, percentage: 0 },
+    });
     await expect(subscriptionService.canCreateLink(String(user._id))).resolves.toMatchObject({
       allowed: false,
     });
   });
 
-  it('decides on clicks and domains by actual usage', async () => {
-    const user = await createUser({}, { clicksLimit: 2, domainsLimit: 1 });
+  it('reports a plan without limits as -1 and never as used up', async () => {
+    const user = await createUser(
+      { type: 'enterprise', startDate: daysFromNow(-1), endDate: daysFromNow(29), autoRenew: true },
+      { linksCreated: 1200000, linksLimit: 5, clicksLimit: 5, domainsLimit: 5 }
+    );
     const id = String(user._id);
+    await addClicks(user._id, [new Date()]);
+    await addDomain(user._id, true);
+
+    const usage = await subscriptionService.getUsageStatistics(id);
+
+    expect(usage).toMatchObject({
+      plan: 'enterprise',
+      links: { used: 1200000, limit: -1, percentage: 0 },
+      clicks: { used: 1, limit: -1, percentage: 0 },
+      domains: { used: 1, limit: -1, percentage: 0 },
+    });
+    expect(JSON.parse(JSON.stringify(usage)).links.limit).toBe(-1);
+    expect(await subscriptionService.getQuotaWarnings(id)).toEqual([]);
+    expect((await subscriptionService.canCreateLink(id)).allowed).toBe(true);
     expect((await subscriptionService.canTrackClick(id)).allowed).toBe(true);
     expect((await subscriptionService.canAddDomain(id)).allowed).toBe(true);
+  });
 
-    await addClicks(user._id, [new Date(), new Date()]);
-    await addDomain(user._id, false);
+  it('decides on clicks and domains by actual usage against the plan table', async () => {
+    const free = await createUser({}, { clicksLimit: 5000, domainsLimit: 5 });
+    const pro = await createUser(
+      { type: 'pro', startDate: daysFromNow(-1), endDate: daysFromNow(29), autoRenew: true },
+      { domainsLimit: 0 }
+    );
+    expect((await subscriptionService.canTrackClick(String(free._id))).allowed).toBe(true);
+    // The free plan has no custom domains, whatever is stored with the user
+    expect((await subscriptionService.canAddDomain(String(free._id))).allowed).toBe(false);
+    // Pro has one
+    expect((await subscriptionService.canAddDomain(String(pro._id))).allowed).toBe(true);
 
-    expect((await subscriptionService.canTrackClick(id)).allowed).toBe(false);
-    expect((await subscriptionService.canAddDomain(id)).allowed).toBe(false);
-    const warnings = await subscriptionService.getQuotaWarnings(id);
-    expect(warnings.map(({ type, level }) => [type, level])).toEqual([
-      ['clicks', 'exceeded'],
-      ['domains', 'exceeded'],
-    ]);
+    await addClicks(free._id, Array.from({ length: 1000 }, () => new Date()));
+    await addDomain(pro._id, false);
+
+    expect((await subscriptionService.canTrackClick(String(free._id))).allowed).toBe(false);
+    expect((await subscriptionService.canAddDomain(String(pro._id))).allowed).toBe(false);
+    const levels = async (user: IUserDocument) =>
+      (await subscriptionService.getQuotaWarnings(String(user._id))).map(({ type, level, limit }) => [
+        type,
+        level,
+        limit,
+      ]);
+    expect(await levels(free)).toEqual([['clicks', 'exceeded', 1000]]);
+    expect(await levels(pro)).toEqual([['domains', 'exceeded', 1]]);
+  });
+
+  it('writes the limits of the plan table to the user when a plan starts', async () => {
+    await Plan.create(DEFAULT_PLANS.map((plan) => ({ ...plan })));
+    // A plan document that was stored under earlier rules
+    await Plan.updateOne({ tier: 'pro' }, { 'features.customDomains': 0, 'features.linksLimit': 7 });
+    const user = await createUser();
+
+    await subscriptionService.startTrial(String(user._id));
+
+    expect((await User.findById(user._id))?.quota).toMatchObject({
+      linksLimit: 1000,
+      clicksLimit: 50000,
+      domainsLimit: 1,
+    });
   });
 
   it('answers both counts from an index', async () => {

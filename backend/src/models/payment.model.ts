@@ -30,6 +30,7 @@ export interface IPayment {
   refundReason?: string;
   refundedAt?: Date;
   metadata?: {
+    /** Hash of the address the checkout came from (hashIp), not the address */
     ipAddress?: string;
     userAgent?: string;
     [key: string]: unknown;

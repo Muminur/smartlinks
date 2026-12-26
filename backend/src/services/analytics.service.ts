@@ -2,7 +2,9 @@ import { Types } from 'mongoose';
 import { Response } from 'express';
 import Analytics, { IAnalyticsDocument } from '../models/analytics.model';
 import Link from '../models/link.model';
+import User from '../models/user.model';
 import { CacheService } from './cache.service';
+import { getEffectivePlan } from './planSeed.service';
 import { logger } from '../utils/logger';
 import { ForbiddenError, NotFoundError } from '../utils/errorHandler';
 import { getRedisClient } from '../config/redis';
@@ -11,23 +13,10 @@ import crypto from 'crypto';
 
 /**
  * Analytics Service - Comprehensive analytics aggregation and reporting
- * Provides high-performance analytics with MongoDB aggregation pipelines and Redis caching
+ * Provides high-performance analytics with MongoDB aggregation pipelines and Redis caching.
+ * Every answer is cached for at most a minute (CacheService.cacheAnalytics), which is how
+ * long a new click can take to show up.
  */
-
-// Cache TTL configurations (in seconds)
-const CACHE_TTL = {
-  SUMMARY: 600, // 10 minutes
-  GEOGRAPHIC: 900, // 15 minutes
-  DEVICE: 900, // 15 minutes
-  REFERRER: 900, // 15 minutes
-  TIMELINE_HOUR: 60, // 1 minute
-  TIMELINE_DAY: 300, // 5 minutes
-  TIMELINE_WEEK: 1800, // 30 minutes
-  TIMELINE_MONTH: 1800, // 30 minutes
-  TIMELINE_YEAR: 3600, // 1 hour
-  USER_ANALYTICS: 600, // 10 minutes
-  COMPARE: 900, // 15 minutes
-};
 
 /**
  * Interface for analytics filters
@@ -79,6 +68,32 @@ function buildDateFilter(startDate?: Date, endDate?: Date): Record<string, unkno
   }
 
   return {};
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** The history of clicks that the plan of a user includes */
+export interface RetentionWindow {
+  /** Days of history in the plan */
+  days: number;
+  /** The first moment that the plan includes */
+  earliestDate: Date;
+}
+
+/**
+ * How far back the analytics of a user go: the days of their plan before today, counted
+ * in whole UTC days. The start of a day is a stable limit: a request for "the last 30
+ * days" is not cut by the seconds it took to arrive, and answers can be cached under it.
+ * Older clicks stay stored, so a larger plan shows them again.
+ */
+export async function getRetentionWindow(userId: string, now: Date = new Date()): Promise<RetentionWindow> {
+  const user = await User.findById(userId).select('plan').lean();
+  const days = getEffectivePlan(user ?? {}, now).limits.analyticsRetentionDays;
+  const today = Math.floor(now.getTime() / DAY_MS) * DAY_MS;
+  return {
+    days,
+    earliestDate: Number.isFinite(days) ? new Date(today - days * DAY_MS) : new Date(0),
+  };
 }
 
 /** Time limit for counting visitors; the query itself is backed by an index on its filter */
@@ -415,7 +430,7 @@ export async function getAnalyticsSummary(
   };
 
   // Cache the result
-  await CacheService.cacheAnalytics(cacheKey, summary, CACHE_TTL.SUMMARY);
+  await CacheService.cacheAnalytics(cacheKey, summary);
 
   return summary;
 }
@@ -581,7 +596,7 @@ export async function getGeographicStats(
   };
 
   // Cache the result
-  await CacheService.cacheAnalytics(cacheKey, geoStats, CACHE_TTL.GEOGRAPHIC);
+  await CacheService.cacheAnalytics(cacheKey, geoStats);
 
   return geoStats;
 }
@@ -741,7 +756,7 @@ export async function getDeviceStats(
   };
 
   // Cache the result
-  await CacheService.cacheAnalytics(cacheKey, deviceStats, CACHE_TTL.DEVICE);
+  await CacheService.cacheAnalytics(cacheKey, deviceStats);
 
   return deviceStats;
 }
@@ -881,7 +896,7 @@ export async function getReferrerStats(
   };
 
   // Cache the result
-  await CacheService.cacheAnalytics(cacheKey, referrerStats, CACHE_TTL.REFERRER);
+  await CacheService.cacheAnalytics(cacheKey, referrerStats);
 
   return referrerStats;
 }
@@ -950,13 +965,8 @@ export async function getTimelineStats(
     logger.warn(`Slow query detected: Analytics.aggregate (timeline ${period}) took ${timelineDuration}ms`);
   }
 
-  // Determine cache TTL based on period
-  const cacheTTL =
-    CACHE_TTL[`TIMELINE_${period.toUpperCase()}` as keyof typeof CACHE_TTL] ||
-    CACHE_TTL.TIMELINE_DAY;
-
   // Cache the result
-  await CacheService.cacheAnalytics(cacheKey, timeline as unknown as Record<string, unknown>, cacheTTL);
+  await CacheService.cacheAnalytics(cacheKey, timeline as unknown as Record<string, unknown>);
 
   return timeline;
 }
@@ -982,10 +992,11 @@ interface UserAnalytics {
 
 /**
  * Get analytics summary for all user's links
+ * @param since - Ignore clicks from before this moment; all clicks if omitted
  */
-export async function getUserAnalytics(userId: string): Promise<UserAnalytics> {
+export async function getUserAnalytics(userId: string, since?: Date): Promise<UserAnalytics> {
   // Check cache
-  const cacheKey = await CacheService.getUserAnalyticsKey(userId, 'user');
+  const cacheKey = await CacheService.getUserAnalyticsKey(userId, 'user', { since });
   const cached = await CacheService.getCachedAnalytics(cacheKey);
   if (cached) {
     logger.debug(`Cache HIT for user analytics: ${userId}`);
@@ -1006,7 +1017,11 @@ export async function getUserAnalytics(userId: string): Promise<UserAnalytics> {
 
   // Same rule as in userAnalytics.service: a click counts only if it was recorded for
   // this user AND the link is still theirs, since links can change hands
-  const matchStage = { userId: ownerId, linkId: { $in: userLinks.map((link) => link._id) } };
+  const matchStage = {
+    userId: ownerId,
+    linkId: { $in: userLinks.map((link) => link._id) },
+    ...buildDateFilter(since),
+  };
 
   // Get total clicks across all links
   const totalClicks = await Analytics.countDocuments(matchStage);
@@ -1111,7 +1126,7 @@ export async function getUserAnalytics(userId: string): Promise<UserAnalytics> {
   };
 
   // Cache the result
-  await CacheService.cacheAnalytics(cacheKey, userAnalytics, CACHE_TTL.USER_ANALYTICS);
+  await CacheService.cacheAnalytics(cacheKey, userAnalytics);
 
   return userAnalytics;
 }
@@ -1251,7 +1266,7 @@ export async function compareLinks(
   };
 
   // Cache the result
-  await CacheService.cacheAnalytics(cacheKey, result, CACHE_TTL.COMPARE);
+  await CacheService.cacheAnalytics(cacheKey, result);
 
   return result;
 }
@@ -1360,16 +1375,25 @@ export async function exportAnalyticsJSON(
   res.send(jsonData);
 }
 
+/** Length in days of the period that trends are measured over; it is compared with the one before */
+export const TRENDING_PERIOD_DAYS = { day: 1, week: 7, month: 30 };
+
 /**
  * Get trending links based on recent growth
+ * @param since - Ignore clicks from before this moment; a period that starts earlier is shorter
  */
 export async function getTrendingLinks(
   userId: string,
   period: 'day' | 'week' | 'month' = 'week',
-  limit: number = 10
+  limit: number = 10,
+  since?: Date
 ): Promise<unknown[]> {
   // Check cache
-  const cacheKey = await CacheService.getUserAnalyticsKey(userId, 'trending', { period, limit });
+  const cacheKey = await CacheService.getUserAnalyticsKey(userId, 'trending', {
+    period,
+    limit,
+    since,
+  });
   const cached = await CacheService.getCachedAnalytics(cacheKey);
 
   if (cached) {
@@ -1381,27 +1405,11 @@ export async function getTrendingLinks(
 
   // Calculate date ranges
   const now = new Date();
-  let currentPeriodStart: Date;
-  let previousPeriodStart: Date;
-  let previousPeriodEnd: Date;
-
-  switch (period) {
-    case 'day':
-      currentPeriodStart = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-      previousPeriodStart = new Date(now.getTime() - 48 * 60 * 60 * 1000);
-      previousPeriodEnd = currentPeriodStart;
-      break;
-    case 'week':
-      currentPeriodStart = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-      previousPeriodStart = new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
-      previousPeriodEnd = currentPeriodStart;
-      break;
-    case 'month':
-      currentPeriodStart = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-      previousPeriodStart = new Date(now.getTime() - 60 * 24 * 60 * 60 * 1000);
-      previousPeriodEnd = currentPeriodStart;
-      break;
-  }
+  const periodMs = TRENDING_PERIOD_DAYS[period] * DAY_MS;
+  const notBefore = (date: Date): Date => (since && since > date ? since : date);
+  const previousPeriodEnd = new Date(now.getTime() - periodMs);
+  const currentPeriodStart = notBefore(previousPeriodEnd);
+  const previousPeriodStart = notBefore(new Date(now.getTime() - 2 * periodMs));
 
   // Get user's links
   const linksStartTime = Date.now();
@@ -1516,21 +1524,26 @@ export async function getTrendingLinks(
     })
   );
 
-  // Cache for 1 hour
-  await CacheService.cacheAnalytics(cacheKey, enrichedTrending, 3600);
+  // Cache the result
+  await CacheService.cacheAnalytics(cacheKey, enrichedTrending);
 
   return enrichedTrending;
 }
 
 /**
  * Get performance metrics for a link
+ * @param since - Ignore clicks from before this moment; all clicks if omitted
  */
-export async function getPerformanceMetrics(linkId: string, userId: string): Promise<Record<string, unknown>> {
+export async function getPerformanceMetrics(
+  linkId: string,
+  userId: string,
+  since?: Date
+): Promise<Record<string, unknown>> {
   // Verify ownership
   await verifyLinkOwnership(linkId, userId);
 
   // Check cache
-  const cacheKey = generateCacheKey('performance', linkId);
+  const cacheKey = generateCacheKey('performance', linkId, since && { since });
   const cached = await CacheService.getCachedAnalytics(cacheKey);
   if (cached) {
     logger.debug(`Cache HIT for performance metrics: ${linkId}`);
@@ -1539,7 +1552,10 @@ export async function getPerformanceMetrics(linkId: string, userId: string): Pro
 
   logger.debug(`Cache MISS for performance metrics: ${linkId}`);
 
-  const matchStage: Record<string, unknown> = { linkId: new Types.ObjectId(linkId) };
+  const matchStage: Record<string, unknown> = {
+    linkId: new Types.ObjectId(linkId),
+    ...buildDateFilter(since),
+  };
 
   // Get total clicks
   const totalClicks = await Analytics.countDocuments(matchStage);
@@ -1603,7 +1619,7 @@ export async function getPerformanceMetrics(linkId: string, userId: string): Pro
   const uniqueRegions = await Analytics.distinct('location.region', matchStage);
   const uniqueCities = await Analytics.distinct('location.city', matchStage);
 
-  const uniqueVisitors = await countUniqueVisitors(linkId);
+  const uniqueVisitors = await countUniqueVisitors(linkId, since);
 
   // Calculate engagement rate (unique visitors / total clicks)
   const engagementRate = totalClicks > 0 ? (uniqueVisitors / totalClicks) * 100 : 0;
@@ -1626,8 +1642,8 @@ export async function getPerformanceMetrics(linkId: string, userId: string): Pro
     },
   };
 
-  // Cache for 30 minutes
-  await CacheService.cacheAnalytics(cacheKey, metrics, 1800);
+  // Cache the result
+  await CacheService.cacheAnalytics(cacheKey, metrics);
 
   return metrics;
 }
@@ -1809,18 +1825,20 @@ export async function generateCustomReport(userId: string, config: ReportConfig)
     report.links.push(linkStats);
   }
 
-  // Cache for 15 minutes
-  await CacheService.cacheAnalytics(cacheKey, report as unknown as Record<string, unknown>, 900);
+  // Cache the result
+  await CacheService.cacheAnalytics(cacheKey, report as unknown as Record<string, unknown>);
 
   return report;
 }
 
 /**
  * Get analytics alerts for unusual activity
+ * @param since - What a link has seen before this moment is not known: a country or referrer
+ *   that was last seen earlier counts as new
  */
-export async function getAnalyticsAlerts(userId: string): Promise<unknown[]> {
+export async function getAnalyticsAlerts(userId: string, since?: Date): Promise<unknown[]> {
   // Check cache
-  const cacheKey = await CacheService.getUserAnalyticsKey(userId, 'alerts');
+  const cacheKey = await CacheService.getUserAnalyticsKey(userId, 'alerts', { since });
   const cached = await CacheService.getCachedAnalytics(cacheKey);
 
   if (cached) {
@@ -1938,7 +1956,7 @@ export async function getAnalyticsAlerts(userId: string): Promise<unknown[]> {
     // Check for new countries
     const historicalCountries = await Analytics.distinct('location.country', {
       linkId: link._id,
-      timestamp: { $lt: last24Hours },
+      timestamp: { $lt: last24Hours, ...(since && { $gte: since }) },
     });
 
     const newCountries = lastData.countries.filter(
@@ -1961,7 +1979,7 @@ export async function getAnalyticsAlerts(userId: string): Promise<unknown[]> {
     // Check for unusual referrers
     const knownReferrers = await Analytics.distinct('referrer.domain', {
       linkId: link._id,
-      timestamp: { $lt: last24Hours },
+      timestamp: { $lt: last24Hours, ...(since && { $gte: since }) },
     });
 
     const newReferrers = lastData.referrers.filter(
@@ -1982,13 +2000,14 @@ export async function getAnalyticsAlerts(userId: string): Promise<unknown[]> {
     }
   }
 
-  // Cache for 5 minutes
-  await CacheService.cacheAnalytics(cacheKey, alerts, 300);
+  // Cache the result
+  await CacheService.cacheAnalytics(cacheKey, alerts);
 
   return alerts;
 }
 
 export const analyticsService = {
+  getRetentionWindow,
   getAnalyticsByLink,
   getAnalyticsSummary,
   getGeographicStats,

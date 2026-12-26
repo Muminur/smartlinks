@@ -5,6 +5,7 @@ import { config } from '../config/env';
 import User, { hashToken, IUserDocument } from '../models/user.model';
 import { emailService } from './email.service';
 import { CacheService } from './cache.service';
+import { assertRegistrationOpen } from './systemSettings.service';
 import { logger } from '../utils/logger';
 import {
   AccountBannedError,
@@ -219,6 +220,9 @@ class AuthService {
    * Register a new user
    */
   async register(userData: RegisterData): Promise<{ user: IUserDocument; tokens: AuthTokens }> {
+    // Refused before the address is looked at: the answer says nothing about it
+    await assertRegistrationOpen();
+
     // Check if user already exists
     const existingUser = await User.findOne({ email: userData.email });
     if (existingUser) {

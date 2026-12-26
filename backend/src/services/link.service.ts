@@ -4,8 +4,18 @@ import Analytics from '../models/analytics.model';
 import Domain from '../models/domain.model';
 import User from '../models/user.model';
 import { getRedisClient } from '../config/redis';
+import { getRetentionWindow } from './analytics.service';
 import { CacheService } from './cache.service';
 import { PLACEHOLDER_DOMAIN } from './domainHost.service';
+import {
+  PlanHolder,
+  PlanLimits,
+  countClicksSince,
+  getEffectivePlan,
+  getPlanLimits,
+  getUpgradeHint,
+  getUsagePeriodStart,
+} from './planSeed.service';
 import { webhookService } from './webhook.service';
 import { logger } from '../utils/logger';
 import {
@@ -56,6 +66,16 @@ interface AnalyticsSummary {
   clicksByDate: Array<{ date: string; count: number }>;
 }
 
+export interface LinkAnalyticsSummary extends AnalyticsSummary {
+  /** The history that the plan of the owner includes: no figure counts an earlier click */
+  retention: {
+    days: number;
+    earliestDate: Date;
+    /** Whether the figures start later than was asked for, because of the plan */
+    limited: boolean;
+  };
+}
+
 export interface CreateLinkData {
   originalUrl: string;
   customSlug?: string;
@@ -73,53 +93,48 @@ export interface CreateLinkData {
   };
 }
 
-interface PlanLimits {
-  linksLimit: number;
-  clicksLimit: number;
-  customDomain: boolean;
-  customSlug: boolean;
-  passwordProtection: boolean;
-  analytics: boolean;
-  qrCode: boolean;
+/** What a request to shorten an address led to */
+export interface ShortenResult {
+  link: ILinkDocument;
+  /** The user already had this link: it is returned as it is, and nothing was created */
+  duplicate: boolean;
 }
 
-const PLAN_LIMITS: Record<string, PlanLimits> = {
-  free: {
-    linksLimit: 50,
-    clicksLimit: 1000,
-    customDomain: false,
-    customSlug: true,
-    passwordProtection: false,
-    analytics: false,
-    qrCode: false,
-  },
-  pro: {
-    linksLimit: 1000,
-    clicksLimit: 50000,
-    customDomain: false,
-    customSlug: true,
-    passwordProtection: true,
-    analytics: true,
-    qrCode: true,
-  },
-  business: {
-    linksLimit: 10000,
-    clicksLimit: 500000,
-    customDomain: true,
-    customSlug: true,
-    passwordProtection: true,
-    analytics: true,
-    qrCode: true,
-  },
-  enterprise: {
-    linksLimit: Infinity,
-    clicksLimit: Infinity,
-    customDomain: true,
-    customSlug: true,
-    passwordProtection: true,
-    analytics: true,
-    qrCode: true,
-  },
+/** Codes of the refusals that follow from the user's plan; clients may rely on them */
+export type PlanRefusalCode =
+  | 'LINK_LIMIT_REACHED'
+  | 'CLICK_LIMIT_REACHED'
+  | 'PASSWORD_PROTECTION_NOT_AVAILABLE'
+  | 'CUSTOM_DOMAIN_NOT_AVAILABLE'
+  | 'CUSTOM_SLUG_NOT_AVAILABLE'
+  | 'QR_NOT_AVAILABLE';
+
+export type QuotaCheck =
+  | { allowed: true; reason?: undefined; code?: undefined }
+  | { allowed: false; reason: string; code: 'LINK_LIMIT_REACHED' | 'CLICK_LIMIT_REACHED' };
+
+/** How long a count of clicks is reused when deciding whether a link may be created */
+const CLICK_CHECK_TTL_MS = 60 * 1000;
+/** Users whose count is remembered; beyond this, the oldest ones are forgotten */
+const CLICK_CHECK_CACHE_SIZE = 10000;
+
+/**
+ * A stored password is a salted hash and cannot be searched for. When a request names a
+ * password, this many of the user's newest protected links that otherwise fit are tried.
+ */
+const PASSWORD_MATCH_ATTEMPTS = 5;
+
+interface ClickCheck {
+  periodStart: number;
+  limit: number;
+  isReached: boolean;
+  expiresAt: number;
+}
+
+const refuse = (code: PlanRefusalCode, message: string): ForbiddenError => {
+  const error = new ForbiddenError(message);
+  error.code = code;
+  return error;
 };
 
 /** What webhook receivers learn about a link: a subset of what its owner sees in the API */
@@ -148,15 +163,16 @@ const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/
 class LinkService {
   private readonly CACHE_TTL = 3600; // 1 hour
 
-  private getPlanLimits(planType: string): PlanLimits {
-    return PLAN_LIMITS[planType] || PLAN_LIMITS.free;
-  }
+  private readonly clickChecks = new Map<string, ClickCheck>();
 
-  async checkQuota(userId: string): Promise<{ allowed: boolean; reason?: string }> {
+  /**
+   * Whether the user's plan has room for another link. Two limits apply: the number of
+   * active links, and the clicks on all of the user's links in the current billing period.
+   * The second one only stops new links: existing links keep redirecting and counting.
+   */
+  async checkQuota(userId: string): Promise<QuotaCheck> {
     const startTime = Date.now();
-    const user = await User.findById(userId)
-      .select('plan.type quota.linksCreated quota.clicksTracked')
-      .lean();
+    const user = await User.findById(userId).select('plan quota.linksCreated').lean();
     const duration = Date.now() - startTime;
     if (duration > 100) {
       logger.warn(`Slow query detected: User.findById in checkQuota took ${duration}ms`);
@@ -166,49 +182,85 @@ class LinkService {
       throw new NotFoundError('User not found');
     }
 
-    const limits = this.getPlanLimits(user.plan.type);
+    const { linksLimit, clicksLimit } = getEffectivePlan(user).limits;
 
-    if (user.quota.linksCreated >= limits.linksLimit) {
+    if (user.quota.linksCreated >= linksLimit) {
       return {
         allowed: false,
-        reason: `You have reached your plan limit of ${limits.linksLimit} links. Please upgrade your plan to create more links.`,
+        code: 'LINK_LIMIT_REACHED',
+        reason: `You have reached your plan limit of ${linksLimit} links. Please upgrade your plan to create more links.`,
       };
     }
 
-    if (user.quota.clicksTracked >= limits.clicksLimit) {
+    if (await this.hasReachedClickLimit(user, clicksLimit)) {
       return {
         allowed: false,
-        reason: `You have reached your plan limit of ${limits.clicksLimit} clicks. Please upgrade your plan or wait for quota reset.`,
+        code: 'CLICK_LIMIT_REACHED',
+        reason: `Your links have reached your plan limit of ${clicksLimit} tracked clicks for the current billing period, so new links cannot be created. Your existing links keep working. Please upgrade your plan or wait for the next period.`,
       };
     }
 
     return { allowed: true };
   }
 
-  async checkDuplicateUrl(userId: string, originalUrl: string): Promise<ILinkDocument | null> {
-    const startTime = Date.now();
-    const existingLink = await Link.findOne({
+  /**
+   * The link the user already has that is what a request asks for, if there is one: an
+   * active link to the same address on the same domain, with the same password, expiry
+   * date and click limit (or with none, like the request), that visitors can still use.
+   * A slug, a title, a description, tags and UTM values count only when the request names
+   * them, so a plain repeat finds the link however it was named and labelled. Of several
+   * such links, the newest.
+   */
+  async findEquivalentLink(
+    userId: string,
+    linkData: CreateLinkData,
+    customDomain?: string
+  ): Promise<ILinkDocument | null> {
+    const { customSlug, title, description, tags, utm, maxClicks, password } = linkData;
+    const query: Record<string, unknown> = {
       userId: new Types.ObjectId(userId),
-      originalUrl,
+      originalUrl: linkData.originalUrl,
       isActive: true,
-    }).lean();
+      domain: this.onDomain(customDomain),
+      password: password ? { $nin: [null, ''] } : { $in: [null, ''] },
+      expiresAt: linkData.expiresAt ?? null,
+      maxClicks: maxClicks ?? null,
+      ...(maxClicks && { clicks: { $lt: maxClicks } }),
+      ...(customSlug?.trim() && { slug: customSlug.trim().toLowerCase() }),
+      ...(title && { title }),
+      ...(description && { description }),
+      ...(tags?.length && { tags }),
+      ...(utm?.source && { 'utm.source': utm.source }),
+      ...(utm?.medium && { 'utm.medium': utm.medium }),
+      ...(utm?.campaign && { 'utm.campaign': utm.campaign }),
+    };
+
+    const startTime = Date.now();
+    // The password is loaded so that the link is serialised like a new one: without the
+    // hash, and saying whether there is one
+    const candidates = await Link.find(query)
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(password ? PASSWORD_MATCH_ATTEMPTS : 1)
+      .select('+password');
     const duration = Date.now() - startTime;
     if (duration > 100) {
-      logger.warn(`Slow query detected: Link.findOne in checkDuplicateUrl took ${duration}ms`);
+      logger.warn(`Slow query detected: Link.find in findEquivalentLink took ${duration}ms`);
     }
 
-    if (!existingLink) {
-      return null;
+    for (const candidate of candidates) {
+      if (!password || (await candidate.comparePassword(password))) {
+        return candidate;
+      }
     }
-    const [link] = await this.withProtectionFlag([existingLink]);
-    return link as unknown as ILinkDocument;
+    return null;
   }
 
-  validateCustomSlug(slug: string, userPlanType: string): void {
-    const limits = this.getPlanLimits(userPlanType);
-
+  validateCustomSlug(slug: string, limits: PlanLimits): void {
     if (!limits.customSlug) {
-      throw new ForbiddenError('Custom slugs are not available on your plan. Please upgrade to Pro or higher.');
+      throw refuse(
+        'CUSTOM_SLUG_NOT_AVAILABLE',
+        `Custom slugs are not available on your plan. ${getUpgradeHint((plan) => plan.customSlug)}`
+      );
     }
 
     if (!isValidCustomSlug(slug)) {
@@ -222,10 +274,10 @@ class LinkService {
     }
   }
 
-  async generateSlug(customSlug: string | undefined | null, userPlanType: string): Promise<string> {
+  async generateSlug(customSlug: string | undefined | null, limits: PlanLimits): Promise<string> {
     // If customSlug is provided and not empty, validate and use it
     if (customSlug && customSlug.trim().length > 0) {
-      this.validateCustomSlug(customSlug, userPlanType);
+      this.validateCustomSlug(customSlug, limits);
 
       const available = await isSlugAvailable(customSlug);
       if (!available) {
@@ -260,10 +312,11 @@ class LinkService {
     }
   }
 
-  async shortenUrl(userId: string | null, linkData: CreateLinkData): Promise<ILinkDocument> {
-    // Handle anonymous users (userId is null for public endpoint)
+  async shortenUrl(userId: string | null, linkData: CreateLinkData): Promise<ShortenResult> {
+    // Without an account (userId is null for the public endpoint), a link gets what the
+    // free plan allows
     let user = null;
-    let userPlanType = 'free';
+    let limits = getPlanLimits('free');
 
     if (userId) {
       user = await User.findById(userId);
@@ -274,10 +327,10 @@ class LinkService {
       await this.releaseExpiredLinks(userId);
       const quotaCheck = await this.checkQuota(userId);
       if (!quotaCheck.allowed) {
-        throw new ForbiddenError(quotaCheck.reason || 'Quota exceeded');
+        throw refuse(quotaCheck.code, quotaCheck.reason);
       }
 
-      userPlanType = user.plan.type;
+      ({ limits } = getEffectivePlan(user));
     }
 
     try {
@@ -289,36 +342,49 @@ class LinkService {
       throw new ValidationError('Invalid URL format. Please provide a valid HTTP or HTTPS URL.');
     }
 
-    // Check for duplicates only for authenticated users
-    if (userId) {
-      const duplicate = await this.checkDuplicateUrl(userId, linkData.originalUrl);
-      if (duplicate) {
-        logger.info(`Returning existing link ${duplicate._id} for user ${userId}`);
-        return duplicate;
-      }
-    }
-
-    const limits = this.getPlanLimits(userPlanType);
-
     if (linkData.password && !limits.passwordProtection) {
-      throw new ForbiddenError('Password protection is not available on your plan. Please upgrade to Pro or higher.');
+      throw refuse(
+        'PASSWORD_PROTECTION_NOT_AVAILABLE',
+        `Password protection is not available on your plan. ${getUpgradeHint((plan) => plan.passwordProtection)}`
+      );
     }
 
     const customDomain = this.getCustomDomain(linkData.domain);
     if (customDomain) {
       if (!limits.customDomain) {
-        throw new ForbiddenError('Custom domains are not available on your plan. Please upgrade to Business or higher.');
+        throw refuse(
+          'CUSTOM_DOMAIN_NOT_AVAILABLE',
+          `Custom domains are not available on your plan. ${getUpgradeHint((plan) => plan.customDomain)}`
+        );
       }
       await this.assertMayUseDomain(customDomain, userId);
     }
-    const slug = await this.generateSlug(linkData.customSlug, userPlanType);
+    // Checked before looking for a link the user has: what the plan or the slug rules
+    // refuse is refused whether or not there is such a link
+    if (linkData.customSlug?.trim()) {
+      this.validateCustomSlug(linkData.customSlug, limits);
+    }
+
+    // Shortening an address again returns the link the user has, if that link is what
+    // this request asks for; any other request gets its own link. Without an account
+    // there is nothing to look for.
+    if (userId) {
+      const existing = await this.findEquivalentLink(userId, linkData, customDomain);
+      if (existing) {
+        logger.info(`Returning existing link ${existing._id} for user ${userId}`);
+        return { link: existing, duplicate: true };
+      }
+    }
+
+    const slug = await this.generateSlug(linkData.customSlug, limits);
     const metadata = await this.extractMetadata(linkData.originalUrl);
     const protocol = process.env.NODE_ENV === 'production' ? 'https' : 'http';
     const shortUrl = `${protocol}://${customDomain ?? this.getPlatformDomain()}/${slug}`;
 
-    // Generate QR code if enabled and user has access
+    // The link of a signed-in user is stored with its QR code. A link made without an
+    // account is not: whoever shows it draws the code.
     let qrCodeDataURL: string | undefined;
-    if (isQRCodeEnabled() && limits.qrCode) {
+    if (userId && limits.qrCode && isQRCodeEnabled()) {
       try {
         qrCodeDataURL = await generateQRCode(shortUrl);
         logger.info(`QR code generated for link: ${shortUrl}`);
@@ -366,28 +432,7 @@ class LinkService {
     logger.info(`Link created: ${shortUrl} by user ${userId}`);
     this.notifyOwner('link.created', link);
 
-    return link;
-  }
-
-  async getLinkBySlug(slug: string): Promise<ILinkDocument | null> {
-    const startTime = Date.now();
-    const link = await Link.findOne({ slug })
-      .select('slug originalUrl shortUrl userId domain title description metadata isActive expiresAt maxClicks clicks password moderation.isFlagged')
-      .lean();
-    const duration = Date.now() - startTime;
-    if (duration > 100) {
-      logger.warn(`Slow query detected: Link.findOne in getLinkBySlug took ${duration}ms`);
-    }
-
-    if (!link) {
-      return null;
-    }
-
-    await CacheService.setCachedLink(slug, link as unknown as Record<string, unknown>, 24 * 60 * 60);
-
-    // Lean objects bypass the model's serialisation, so drop the hash here
-    const { password, ...rest } = link;
-    return { ...rest, isPasswordProtected: !!password } as unknown as ILinkDocument;
+    return { link, duplicate: false };
   }
 
   async getUserLinks(
@@ -416,9 +461,7 @@ class LinkService {
     }
 
     if (domain) {
-      query.domain = this.getCustomDomain(domain) ?? {
-        $in: [null, PLACEHOLDER_DOMAIN, this.getPlatformDomain().toLowerCase()],
-      };
+      query.domain = this.onDomain(this.getCustomDomain(domain));
     }
 
     if (tags.length > 0) {
@@ -503,9 +546,7 @@ class LinkService {
     }
 
     if (domain) {
-      query.domain = this.getCustomDomain(domain) ?? {
-        $in: [null, PLACEHOLDER_DOMAIN, this.getPlatformDomain().toLowerCase()],
-      };
+      query.domain = this.onDomain(this.getCustomDomain(domain));
     }
 
     if (tags.length > 0) {
@@ -561,24 +602,26 @@ class LinkService {
   }
 
   /**
-   * The QR code of a link, as a PNG data URL. Whether the owner may have it depends on
-   * their plan today, not on the plan the link was created with: a missing code is drawn
-   * and stored on first use, and a stored one is withheld after a downgrade.
+   * The QR code of a link, as a PNG data URL. A link that has none yet (it was created
+   * while QR codes were switched off, or under plan rules that did not include them) gets
+   * it drawn and stored on first use. Whether the owner may have it is decided by the plan
+   * in force today, not by the one the link was created with.
    */
   async getQrCode(linkId: string, userId: string): Promise<{ qrCode: string; slug: string }> {
     const link = await this.getLinkById(linkId, userId);
 
     if (!isQRCodeEnabled()) {
-      throw new AppError('QR code generation is disabled on this server', 503);
+      const error = new AppError('QR code generation is disabled on this server', 503);
+      error.code = 'QR_DISABLED';
+      throw error;
     }
 
-    const user = await User.findById(userId).select('plan.type').lean();
-    if (!this.getPlanLimits(user?.plan?.type ?? 'free').qrCode) {
-      const error = new ForbiddenError(
-        'QR code is not available for this link. Please upgrade to Pro or higher plan.'
+    const user = await User.findById(userId).select('plan').lean();
+    if (!getEffectivePlan(user ?? {}).limits.qrCode) {
+      throw refuse(
+        'QR_NOT_AVAILABLE',
+        `QR codes are not available on your plan. ${getUpgradeHint((plan) => plan.qrCode)}`
       );
-      error.code = 'QR_NOT_AVAILABLE';
-      throw error;
     }
 
     if (link.qrCode) {
@@ -846,12 +889,16 @@ class LinkService {
     return link;
   }
 
+  /**
+   * Figures about the clicks on a link, for its owner. They reach back as far as the
+   * owner's plan includes history, and no further, whatever range is asked for.
+   */
   async getLinkAnalyticsSummary(
     linkId: string,
     userId: string,
     startDate?: Date,
     endDate?: Date
-  ): Promise<AnalyticsSummary> {
+  ): Promise<LinkAnalyticsSummary> {
     if (!mongoose.Types.ObjectId.isValid(linkId)) {
       throw new ValidationError('Invalid link ID format');
     }
@@ -873,13 +920,16 @@ class LinkService {
       throw new ForbiddenError('You do not have permission to view analytics for this link');
     }
 
-    const dateQuery: Record<string, unknown> = { linkId: new Types.ObjectId(linkId) };
-
-    if (startDate || endDate) {
-      dateQuery.timestamp = {};
-      if (startDate) (dateQuery.timestamp as Record<string, unknown>).$gte = startDate;
-      if (endDate) (dateQuery.timestamp as Record<string, unknown>).$lte = endDate;
-    }
+    const { days, earliestDate } = await getRetentionWindow(userId);
+    // A request without a start asks for all history, which is more than a plan includes
+    const limited = !startDate || startDate < earliestDate;
+    const dateQuery = {
+      linkId: new Types.ObjectId(linkId),
+      timestamp: {
+        $gte: startDate && !limited ? startDate : earliestDate,
+        ...(endDate && { $lte: endDate }),
+      },
+    };
 
     const analyticsStartTime = Date.now();
     const analyticsData = await Analytics.find(dateQuery)
@@ -953,6 +1003,7 @@ class LinkService {
       topBrowsers,
       topReferrers,
       clicksByDate,
+      retention: { days, earliestDate, limited },
     };
   }
 
@@ -990,6 +1041,13 @@ class LinkService {
     return tags;
   }
 
+  /** Filter for the links on a custom domain or, without one, on the platform's own */
+  private onDomain(customDomain: string | undefined): unknown {
+    return (
+      customDomain ?? { $in: [null, PLACEHOLDER_DOMAIN, this.getPlatformDomain().toLowerCase()] }
+    );
+  }
+
   /** Host (and port) of the platform's own short links */
   private getPlatformDomain(): string {
     if (process.env.SHORT_DOMAIN) return process.env.SHORT_DOMAIN;
@@ -1014,15 +1072,19 @@ class LinkService {
     return platformHosts.includes(hostname) ? undefined : hostname;
   }
 
-  /** Links may only be published under a verified, active domain of their owner */
+  /**
+   * Links may only be published under a verified, active domain of their owner. Several
+   * accounts can have claimed a hostname, but only one can have verified it, and only
+   * that claim decides.
+   */
   private async assertMayUseDomain(hostname: string, userId: string | null): Promise<void> {
-    const domain = await Domain.findOne({ domain: hostname })
-      .select('userId isVerified isActive')
+    const verified = await Domain.findOne({ domain: hostname, isVerified: true })
+      .select('userId isActive')
       .lean();
-    if (domain && domain.userId?.toString() !== userId) {
+    if (verified && verified.userId?.toString() !== userId) {
       throw new ForbiddenError('You do not have permission to use this domain');
     }
-    if (!domain?.isVerified || !domain.isActive) {
+    if (!verified?.isActive) {
       throw new ValidationError('This domain is not one of your verified, active domains');
     }
   }
@@ -1075,6 +1137,50 @@ class LinkService {
   }
 
   /**
+   * Whether the clicks on the user's links in the current billing period have reached the
+   * plan's limit. The clicks are counted from the click data, up to the limit and no
+   * further. The answer is reused for a minute on this node, so creating links stays fast:
+   * a user can go on creating links for up to a minute after reaching the limit, and a
+   * count that drops (a link deleted with its clicks) shows as late. A change of plan or
+   * the start of a new period applies at once.
+   */
+  private async hasReachedClickLimit(
+    user: PlanHolder & { _id: Types.ObjectId },
+    limit: number
+  ): Promise<boolean> {
+    if (limit === Infinity) return false;
+
+    const userId = String(user._id);
+    const now = Date.now();
+    const periodStart = getUsagePeriodStart(user);
+    const known = this.clickChecks.get(userId);
+    if (
+      known &&
+      known.expiresAt > now &&
+      known.limit === limit &&
+      known.periodStart === periodStart.getTime()
+    ) {
+      return known.isReached;
+    }
+
+    const isReached = (await countClicksSince(user._id, periodStart, limit)) >= limit;
+
+    // Deleting first moves the user to the end, which keeps the map ordered by age
+    this.clickChecks.delete(userId);
+    if (this.clickChecks.size >= CLICK_CHECK_CACHE_SIZE) {
+      const [oldest] = this.clickChecks.keys();
+      this.clickChecks.delete(oldest);
+    }
+    this.clickChecks.set(userId, {
+      periodStart: periodStart.getTime(),
+      limit,
+      isReached,
+      expiresAt: now + CLICK_CHECK_TTL_MS,
+    });
+    return isReached;
+  }
+
+  /**
    * Adjust the user's link count, which is the number of their ACTIVE links.
    * Atomic, and never goes below zero. With a `limit`, only applies while the count is
    * below it. Returns whether it was applied.
@@ -1101,13 +1207,14 @@ class LinkService {
    * one. It is given back if the write fails or reports that it added no active link.
    */
   private async withReservedSlot(userId: string, write: () => Promise<boolean>): Promise<boolean> {
-    const user = await User.findById(userId).select('plan.type').lean();
+    const user = await User.findById(userId).select('plan').lean();
     if (!user) {
       throw new NotFoundError('User not found');
     }
-    const { linksLimit } = this.getPlanLimits(user.plan.type);
+    const { linksLimit } = getEffectivePlan(user).limits;
     if (!(await this.adjustLinkCount(userId, 1, linksLimit))) {
-      throw new ForbiddenError(
+      throw refuse(
+        'LINK_LIMIT_REACHED',
         `You have reached your plan limit of ${linksLimit} links. Please upgrade your plan to add more active links.`
       );
     }

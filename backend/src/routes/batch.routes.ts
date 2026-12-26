@@ -16,13 +16,15 @@ import {
   batchExportSchema,
 } from '../middleware/batch.validation';
 import { validateRequest } from '../middleware/validateRequest';
+import { createRateLimitStore } from '../middleware/rateLimiter';
 
 const router = Router();
 
-const perUserLimiter = (max: number, code: string, message: string) =>
+const perUserLimiter = (name: string, max: number, code: string, message: string) =>
   rateLimit({
     windowMs: 60 * 1000, // 1 minute
     max,
+    store: createRateLimitStore(name),
     keyGenerator: (req: Request) => String((req as AuthRequest).user?.id),
     standardHeaders: true,
     legacyHeaders: false,
@@ -33,6 +35,7 @@ const perUserLimiter = (max: number, code: string, message: string) =>
  * Rate limiter per user: every request can touch up to 100 links
  */
 const batchLimiter = perUserLimiter(
+  'batch',
   30,
   'BATCH_LIMIT_EXCEEDED',
   'Too many batch requests. Please try again later.'
@@ -42,6 +45,7 @@ const batchLimiter = perUserLimiter(
  * Imports count against the batch limit as well as this one
  */
 const importLimiter = perUserLimiter(
+  'batch-import',
   5,
   'IMPORT_LIMIT_EXCEEDED',
   'Too many imports. Please try again in a minute.'

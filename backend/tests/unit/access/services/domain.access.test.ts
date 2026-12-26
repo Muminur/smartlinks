@@ -17,6 +17,7 @@ import User, { IUserDocument } from '../../../../src/models/user.model';
 import { CacheService } from '../../../../src/services/cache.service';
 import { domainService } from '../../../../src/services/domain.service';
 import { invalidateDomainHostCache, isLinkServedOnHost } from '../../../../src/services/domainHost.service';
+import { getPlanLimits } from '../../../../src/services/planSeed.service';
 import { websocketService } from '../../../../src/services/websocket.service';
 import { clearDatabase, seedAdmin, seedLink, seedUser } from '../../../helpers/db.helper';
 import domainRoutes from '../../../../src/routes/domain.routes';
@@ -104,13 +105,27 @@ describe('custom domain access control', () => {
       expect((await domainService.updateDomain(id(domain), id(alice), { isActive: false })).isActive).toBe(false);
     });
 
-    it('enables SSL only when a certificate has been validated', async () => {
+    it('enables SSL only for a certificate that passes the check at that moment', async () => {
       const domain = await seedDomain(alice);
+      // What an earlier check left on record does not count
+      await domain.updateOne({ 'sslCertificate.expiresAt': new Date(Date.now() + HOUR) });
+      const check = jest
+        .spyOn(domainService, 'validateSSLCertificate')
+        .mockResolvedValue({ valid: false, message: 'The certificate does not list shop.example.com.' });
       await expect(domainService.updateDomain(id(domain), id(alice), { sslEnabled: true })).rejects.toMatchObject({
         statusCode: 400,
+        code: 'CERTIFICATE_NOT_VALID',
+        message: 'SSL cannot be switched on. The certificate does not list shop.example.com.',
       });
-      await domain.updateOne({ 'sslCertificate.expiresAt': new Date(Date.now() + HOUR) });
-      expect((await domainService.updateDomain(id(domain), id(alice), { sslEnabled: true })).sslEnabled).toBe(true);
+      expect((await Domain.findById(domain._id))?.sslEnabled).toBe(false);
+
+      const expiresAt = new Date(Date.now() + 2 * HOUR);
+      check.mockResolvedValue({ valid: true, issuer: 'CA (CA)', expiresAt });
+      const updated = await domainService.updateDomain(id(domain), id(alice), { sslEnabled: true });
+      expect(updated.sslEnabled).toBe(true);
+      expect(updated.sslCertificate).toMatchObject({ issuer: 'CA (CA)', expiresAt });
+      expect(check).toHaveBeenCalledTimes(2);
+      expect(check).toHaveBeenCalledWith(HOST);
     });
 
     it.each([[undefined], [null], ['x'], [[]], [{ isActive: 'false' }], [{ sslEnabled: { $ne: 1 } }]])(
@@ -481,11 +496,12 @@ describe('custom domain access control', () => {
         admin = await seedAdmin();
       });
 
-      it('refuses the owner, who is told to contact support', async () => {
+      it('refuses the owner, who is told to offer the domain instead', async () => {
         const domain = await seedDomain(alice);
         const res = await transfer(domain, alice, id(bob));
         expect(res.status).toBe(403);
-        expect(res.body.error.message).toMatch(/support/i);
+        expect(res.body.error.code).toBe('ADMIN_TRANSFER_ONLY');
+        expect(res.body.error.message).toMatch(/offer it to the other account/i);
         expect(String((await Domain.findById(domain._id))?.userId)).toBe(id(alice));
         expect(await AuditLog.countDocuments()).toBe(0);
       });
@@ -514,6 +530,59 @@ describe('custom domain access control', () => {
           expect((await transfer(domain, admin, id(target))).status).toBe(400);
         }
         expect(String((await Domain.findById(domain._id))?.userId)).toBe(id(alice));
+      });
+
+      it('tells the admin about the target user, not about the admin, when it refuses', async () => {
+        // One claim per account and hostname is the rule of an index
+        await Domain.init();
+        const domain = await seedDomain(alice, { isVerified: true });
+        await seedLink(alice._id as Types.ObjectId, { slug: 'moved', domain: HOST });
+        await seedLink(alice._id as Types.ObjectId, { slug: 'moved-too', domain: HOST });
+        const refusal = async (target: IUserDocument) => {
+          const res = await transfer(domain, admin, id(target));
+          expect(res.body.error.message).not.toMatch(/\byour?\b/i);
+          return { status: res.status, code: res.body.error.code, message: res.body.error.message };
+        };
+
+        // No room for the links that come with the domain
+        const linksLimit = getPlanLimits('business').linksLimit;
+        await User.updateOne({ _id: bob._id }, { 'quota.linksCreated': linksLimit - 1 });
+        expect(await refusal(bob)).toEqual({
+          status: 409,
+          code: 'LINK_LIMIT_REACHED',
+          message:
+            `The domain has 2 active links, but the target user's plan allows ${linksLimit}. ` +
+            'They need 1 more free slot.',
+        });
+        await User.updateOne({ _id: bob._id }, { 'quota.linksCreated': 0 });
+
+        // The target user holds a claim of their own on the hostname
+        const own = await seedDomain(bob, { verificationToken: 'own' });
+        expect(await refusal(bob)).toEqual({
+          status: 409,
+          code: 'DOMAIN_ALREADY_ADDED',
+          message: 'The target user has already added this domain to their account',
+        });
+        await own.deleteOne();
+
+        // No room for the domain, or no custom domains at all
+        const domainLimit = getPlanLimits('business').customDomains;
+        for (let i = 0; i < domainLimit; i++) {
+          await seedDomain(bob, { domain: `b${i}.example.com`, verificationToken: `b${i}` });
+        }
+        expect(await refusal(bob)).toEqual({
+          status: 400,
+          code: 'DOMAIN_LIMIT_REACHED',
+          message: `The target user's plan allows ${domainLimit} custom domains and all of them are in use`,
+        });
+        expect(await refusal(carol)).toEqual({
+          status: 400,
+          code: 'CUSTOM_DOMAINS_NOT_IN_PLAN',
+          message: "The target user's plan does not include custom domains",
+        });
+
+        expect(String((await Domain.findById(domain._id))?.userId)).toBe(id(alice));
+        expect(await AuditLog.countDocuments()).toBe(0);
       });
 
       it('takes the role from the database: a demoted or banned admin is refused by the service', async () => {
