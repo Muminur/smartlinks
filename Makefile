@@ -3,10 +3,19 @@
 # Quick commands for Docker and development
 # ==============================================
 
-.PHONY: help setup install dev-memory build build-nc up dev down down-v restart logs logs-backend logs-frontend logs-mongodb logs-redis logs-nginx ps stats shell-backend shell-frontend shell-mongodb shell-redis test test-backend test-frontend lint-backend lint-frontend clean prune backup-db restore-db health prod-build prod-up prod-down prod-logs ssl-init ssl-renew network volumes update
+.PHONY: help setup install dev-memory build build-nc up dev down down-v restart logs logs-backend logs-frontend logs-mongodb logs-redis logs-nginx ps stats shell-backend shell-frontend shell-mongodb shell-redis test test-backend test-frontend lint-backend lint-frontend clean prune backup-db restore-db health prod-check prod-build prod-up prod-down prod-logs ssl-test ssl-init ssl-renew ssl-status network volumes update
 
 # Docker Compose v2. With the old standalone binary: make up COMPOSE=docker-compose
 COMPOSE ?= docker compose
+
+# The production targets take DOMAIN, LETSENCRYPT_EMAIL and CERT_EXTRA_DOMAINS from
+# .env. A value given to make wins over .env, because make passes its arguments on
+# to Compose as environment variables:
+#   make ssl-init DOMAIN=links.example.com LETSENCRYPT_EMAIL=you@your-company.com
+# They are deliberately not assigned or exported here: an empty value from this
+# file would hide the one in .env.
+# Extra arguments for certbot in ssl-renew, for example CERTBOT_ARGS=--force-renewal
+CERTBOT_ARGS ?=
 
 # Default target
 .DEFAULT_GOAL := help
@@ -30,7 +39,6 @@ setup:
 	@test -f .env && echo ".env already exists" || cp .env.example .env
 	@test -f frontend/.env.local && echo "frontend/.env.local already exists" || cp frontend/.env.example frontend/.env.local
 	@test -f backend/.env && echo "backend/.env already exists" || cp backend/.env.example backend/.env
-	@mkdir -p docker/nginx/ssl
 	@echo "$(GREEN)Setup complete! Please edit .env files with your configuration.$(NC)"
 
 ## install: Install dependencies for frontend and backend
@@ -189,6 +197,10 @@ health:
 	@curl -f http://localhost:80/health || echo "$(RED)Nginx unhealthy$(NC)"
 	@echo "$(GREEN)Health check complete!$(NC)"
 
+## prod-check: Check .env and the Docker setup for production, including the HTTPS settings
+prod-check:
+	@bash scripts/validate-docker-setup.sh --prod
+
 ## prod-build: Build production images
 prod-build:
 	@echo "$(GREEN)Building production images...$(NC)"
@@ -200,6 +212,7 @@ prod-up:
 	@echo "$(GREEN)Starting production services...$(NC)"
 	@$(COMPOSE) -f docker-compose.prod.yml up -d
 	@echo "$(GREEN)Production services started!$(NC)"
+	@echo "$(YELLOW)nginx serves plain HTTP until a certificate exists. First deployment - run make ssl-test, then make ssl-init$(NC)"
 
 ## prod-down: Stop production services
 prod-down:
@@ -211,21 +224,28 @@ prod-down:
 prod-logs:
 	@$(COMPOSE) -f docker-compose.prod.yml logs -f
 
-## ssl-init: Initialize SSL certificates with Let's Encrypt
-ssl-init:
-	@echo "$(GREEN)Initializing SSL certificates...$(NC)"
-	@$(COMPOSE) -f docker-compose.prod.yml run --rm --entrypoint certbot certbot certonly \
-		--webroot --webroot-path=/var/www/certbot \
-		-d your-domain.com -d www.your-domain.com \
-		--email your-email@example.com --agree-tos --no-eff-email
-	@echo "$(GREEN)SSL certificates initialized!$(NC)"
+## ssl-test: Rehearse ssl-init against the Let's Encrypt staging server (saves nothing)
+ssl-test:
+	@echo "$(GREEN)Rehearsing the certificate request...$(NC)"
+	@$(COMPOSE) -f docker-compose.prod.yml run --rm certbot test
 
-## ssl-renew: Renew SSL certificates
+## ssl-init: Get the Let's Encrypt certificate for DOMAIN and switch nginx to HTTPS (needs prod-up first)
+ssl-init:
+	@echo "$(GREEN)Requesting the SSL certificate...$(NC)"
+	@$(COMPOSE) -f docker-compose.prod.yml run --rm certbot issue
+	@$(COMPOSE) -f docker-compose.prod.yml exec -T nginx sh /etc/nginx/app/site.sh reload
+	@echo "$(GREEN)HTTPS is on. The certbot service renews the certificate by itself.$(NC)"
+
+## ssl-renew: Renew the SSL certificate now if it is due (it also renews by itself)
 ssl-renew:
-	@echo "$(GREEN)Renewing SSL certificates...$(NC)"
-	@$(COMPOSE) -f docker-compose.prod.yml run --rm --entrypoint certbot certbot renew
-	@$(COMPOSE) -f docker-compose.prod.yml restart nginx
-	@echo "$(GREEN)SSL certificates renewed!$(NC)"
+	@echo "$(GREEN)Renewing the SSL certificate...$(NC)"
+	@$(COMPOSE) -f docker-compose.prod.yml run --rm certbot renew $(CERTBOT_ARGS)
+	@$(COMPOSE) -f docker-compose.prod.yml exec -T nginx sh /etc/nginx/app/site.sh reload
+	@echo "$(GREEN)Renewal finished!$(NC)"
+
+## ssl-status: Show the SSL certificate, its names and its expiry date
+ssl-status:
+	@$(COMPOSE) -f docker-compose.prod.yml run --rm certbot status
 
 ## network: Show Docker network information
 network:

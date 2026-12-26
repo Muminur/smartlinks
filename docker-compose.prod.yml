@@ -1,7 +1,12 @@
 # Production Docker Compose Configuration
 # This configuration is optimized for production deployment
-# Copy .env.example to .env and replace every value first: variables written as
-# ${NAME:?...} are required, and Compose stops with that message without them.
+# Copy .env.example to .env first, set DOMAIN and LETSENCRYPT_EMAIL there and
+# replace every password and secret: variables written as ${NAME:?...} are
+# required, and Compose stops with that message without them.
+#
+# HTTPS: nginx serves plain HTTP until the certbot service has obtained a
+# Let's Encrypt certificate for DOMAIN ("make ssl-init", once), and HTTPS from
+# then on. certbot renews the certificate and nginx reloads it, both unattended.
 
 services:
   # MongoDB Database
@@ -82,9 +87,18 @@ services:
       JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Set JWT_REFRESH_SECRET in .env}
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-15m}
       JWT_REFRESH_EXPIRES_IN: ${JWT_REFRESH_EXPIRES_IN:-7d}
-      FRONTEND_URL: ${FRONTEND_URL:?Set FRONTEND_URL in .env}
+      # Public addresses. Unset, they describe one HTTPS site on DOMAIN, which is
+      # what nginx serves: frontend, API (/api) and short links on the same host.
+      FRONTEND_URL: ${FRONTEND_URL:-https://${DOMAIN}}
+      # Empty: the backend allows FRONTEND_URL
       CORS_ORIGIN: ${CORS_ORIGIN:-}
-      SHORT_DOMAIN: ${SHORT_DOMAIN:?Set SHORT_DOMAIN in .env}
+      # Short links are created as https://<SHORT_DOMAIN>/<slug>
+      SHORT_DOMAIN: ${SHORT_DOMAIN:-${DOMAIN}}
+      # The host the API answers on; it can never be claimed as a custom domain
+      BACKEND_URL: ${BACKEND_URL:-https://${DOMAIN}}
+      # Proxies between visitors and the backend: nginx alone is 1. The backend
+      # takes the visitor's address and "https" from the headers nginx sets.
+      TRUST_PROXY: ${TRUST_PROXY:-1}
       # Optional features: empty means disabled or the built-in default
       IP_HASH_SECRET: ${IP_HASH_SECRET:-}
       METRICS_TOKEN: ${METRICS_TOKEN:-}
@@ -123,10 +137,11 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
-    # Horizontal scaling configuration
+    # One instance: live updates (Socket.IO) are held in the memory of the process,
+    # so a second instance needs a Socket.IO adapter and sticky sessions first.
     deploy:
       mode: replicated
-      replicas: 2  # Scale to 2 instances (adjust based on load)
+      replicas: 1
       resources:
         limits:
           cpus: '0.5'
@@ -148,10 +163,12 @@ services:
       target: runner
       args:
         NODE_ENV: production
-        # Compiled into the bundle: rebuild the image after changing any of these
-        NEXT_PUBLIC_API_URL: ${API_URL:?Set API_URL in .env}
-        NEXT_PUBLIC_APP_URL: ${FRONTEND_URL:?Set FRONTEND_URL in .env}
-        NEXT_PUBLIC_SHORT_URL_BASE: https://${SHORT_DOMAIN:?Set SHORT_DOMAIN in .env}
+        # Compiled into the bundle: rebuild the image after changing any of these,
+        # or DOMAIN. The defaults are the same HTTPS site as for the backend; the
+        # WebSocket address follows NEXT_PUBLIC_API_URL (wss:// for an https:// API).
+        NEXT_PUBLIC_API_URL: ${API_URL:-https://${DOMAIN}/api}
+        NEXT_PUBLIC_APP_URL: ${FRONTEND_URL:-https://${DOMAIN}}
+        NEXT_PUBLIC_SHORT_URL_BASE: https://${SHORT_DOMAIN:-${DOMAIN}}
         NEXT_PUBLIC_GA_ID: ${GA_ID:-}
         NEXT_PUBLIC_GOOGLE_ADSENSE_CLIENT: ${GOOGLE_ADSENSE_CLIENT:-}
     container_name: tinyurl-frontend-prod
@@ -179,13 +196,18 @@ services:
     image: nginx:alpine
     container_name: tinyurl-nginx-prod
     restart: always
+    # Enables the HTTPS site if the certificate exists and the HTTP site if not,
+    # starts nginx, and reloads it whenever the certificate changes
+    command: ["/bin/sh", "/etc/nginx/app/site.sh", "start"]
     ports:
       - "80:80"
       - "443:443"
     volumes:
       - ./docker/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
-      - ./docker/nginx/ssl:/etc/nginx/ssl:ro
+      - ./docker/nginx:/etc/nginx/app:ro
       - nginx_logs:/var/log/nginx
+      # Shared with certbot, which writes both: the challenge files that prove
+      # control of the domain, and the certificates
       - certbot_data:/var/www/certbot:ro
       - certbot_conf:/etc/letsencrypt:ro
     networks:
@@ -205,13 +227,23 @@ services:
         max-file: "3"
 
   # Certbot for SSL certificates (Let's Encrypt)
+  # As a service it renews the certificate. The first certificate is requested
+  # with "docker compose -f docker-compose.prod.yml run --rm certbot issue";
+  # docker/certbot/certbot.sh lists the other commands.
+  # No container_name: "run" starts a second container next to this one.
   certbot:
     image: certbot/certbot
-    container_name: tinyurl-certbot
+    restart: always
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN in .env}
+      LETSENCRYPT_EMAIL: ${LETSENCRYPT_EMAIL:-}
+      CERT_EXTRA_DOMAINS: ${CERT_EXTRA_DOMAINS:-}
     volumes:
+      - ./docker/certbot:/opt/app:ro
       - certbot_data:/var/www/certbot
       - certbot_conf:/etc/letsencrypt
-    entrypoint: "/bin/sh -c 'trap exit TERM; while :; do certbot renew; sleep 12h & wait $${!}; done;'"
+    entrypoint: ["/bin/sh", "/opt/app/certbot.sh"]
+    command: ["renew-loop"]
     networks:
       - tinyurl-network
     logging:

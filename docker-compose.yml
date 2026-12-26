@@ -79,10 +79,11 @@ services:
       EMAIL_FROM: ${EMAIL_FROM:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
-      GOOGLE_CALLBACK_URL: ${GOOGLE_CALLBACK_URL:-}
+      # The providers send the browser back to the backend's own port
+      GOOGLE_CALLBACK_URL: ${GOOGLE_CALLBACK_URL:-http://localhost:5000/api/auth/google/callback}
       GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
       GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
-      GITHUB_CALLBACK_URL: ${GITHUB_CALLBACK_URL:-}
+      GITHUB_CALLBACK_URL: ${GITHUB_CALLBACK_URL:-http://localhost:5000/api/auth/github/callback}
     volumes:
       - ./backend:/app
       - /app/node_modules
@@ -138,12 +139,14 @@ services:
     image: nginx:alpine
     container_name: tinyurl-nginx
     restart: unless-stopped
+    # The same start as in production. Without a certificate volume it always
+    # enables the plain HTTP site.
+    command: ["/bin/sh", "/etc/nginx/app/site.sh", "start"]
     ports:
       - "80:80"
-      - "443:443"
     volumes:
       - ./docker/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
-      - ./docker/nginx/ssl:/etc/nginx/ssl:ro
+      - ./docker/nginx:/etc/nginx/app:ro
       - nginx_logs:/var/log/nginx
     networks:
       - tinyurl-network
