@@ -2,7 +2,7 @@ export { Header } from './Header';
 export { Hero } from './Hero';
 export { Features } from './Features';
 export { Pricing } from './Pricing';
-export { Testimonials } from './Testimonials';
+export { HowItWorks } from './HowItWorks';
 export { FAQ } from './FAQ';
 export { FinalCTA } from './FinalCTA';
 export { Footer } from './Footer';

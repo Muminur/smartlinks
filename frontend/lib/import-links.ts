@@ -2,6 +2,7 @@ import api from './axios';
 import type { ApiError } from './axios';
 import { parseCsv } from './api/links';
 import { errorWithWait, formatWait } from './utils/format-wait';
+import { isPlanRefusal } from './plan-refusal';
 
 /** Limits of POST /batch/links/import; the byte limit leaves room under its 100 KB */
 export const MAX_CHUNK_ROWS = 100;
@@ -34,6 +35,8 @@ export interface ImportReport {
   notSent: number;
   /** Why the import ended early */
   stopped?: string;
+  /** It ended because the plan allows no more links */
+  stoppedByPlan?: boolean;
 }
 
 /**
@@ -123,6 +126,7 @@ export async function importLinks(
   const chunks = chunkRows(links);
   const rows: ImportRow[] = [];
   let stopped: string | undefined;
+  let stoppedByPlan = false;
   /** Seconds to hold the next request, from the rate-limit headers */
   let pause = 0;
 
@@ -164,11 +168,15 @@ export async function importLinks(
           message: result.error?.message,
         });
         // Nothing more can be created: do not send the rest
-        if (result.error?.code === 'QUOTA_EXCEEDED') stopped = result.error.message;
+        if (isPlanRefusal(result.error)) {
+          stopped = result.error?.message;
+          stoppedByPlan = true;
+        }
       }
     } catch (error) {
       const { status, code, retryAfterSeconds } = error as ApiError;
       stopped = errorWithWait(error, 'The import request failed');
+      stoppedByPlan = isPlanRefusal(error);
       if (status === undefined || status >= 500) {
         stopped += '. Some links of that batch may exist: check your list before importing again.';
       } else if (status === 429 && !retryAfterSeconds) {
@@ -187,6 +195,7 @@ export async function importLinks(
     failed: count('failed'),
     notSent: count('not-sent'),
     stopped,
+    stoppedByPlan,
   };
 }
 

@@ -16,6 +16,10 @@ import {
   useAdminQuery,
   useListParams,
 } from '@/components/admin/hooks';
+import {
+  MissingPermissions,
+  usePermissions,
+} from '@/components/admin/permissions';
 import { RefundDialog, isRefundable } from '@/components/admin/refund-action';
 import {
   DateField,
@@ -55,6 +59,7 @@ export default function AdminPaymentsPage() {
   const { page, limit, filters, setFilters } = params;
   // Outside the table: a reload may drop the row while the dialog shows an error
   const [refunding, setRefunding] = useState<AdminPayment | null>(null);
+  const canRefund = usePermissions().can('payments:refund');
   const query = useAdminQuery(
     ['payments', page, limit, filters],
     signal => getPayments({ page, limit, ...filters }, signal),
@@ -96,6 +101,8 @@ export default function AdminPaymentsPage() {
         />
       )}
 
+      <MissingPermissions actions={[['payments:refund', 'refund payments']]} />
+
       <ListView query={query} params={params} noun="payments">
         {payments => (
           <DataTable
@@ -109,7 +116,7 @@ export default function AdminPaymentsPage() {
               'Method',
               'Transaction',
               'Invoice',
-              'Actions',
+              canRefund && 'Actions',
             ]}
           >
             {payments.map(payment => (
@@ -164,21 +171,23 @@ export default function AdminPaymentsPage() {
                     payment.invoiceNumber || NO_VALUE
                   )}
                 </TableCell>
-                <TableCell>
-                  {isRefundable(payment) ? (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="text-red-600 dark:text-red-400"
-                      onClick={() => setRefunding(payment)}
-                      aria-label={`Refund ${payment.transactionId}`}
-                    >
-                      Refund
-                    </Button>
-                  ) : (
-                    NO_VALUE
-                  )}
-                </TableCell>
+                {canRefund && (
+                  <TableCell>
+                    {isRefundable(payment) ? (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="text-red-600 dark:text-red-400"
+                        onClick={() => setRefunding(payment)}
+                        aria-label={`Refund ${payment.transactionId}`}
+                      >
+                        Refund
+                      </Button>
+                    ) : (
+                      NO_VALUE
+                    )}
+                  </TableCell>
+                )}
               </TableRow>
             ))}
           </DataTable>

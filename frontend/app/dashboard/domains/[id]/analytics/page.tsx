@@ -13,7 +13,11 @@ import { Button } from '@/components/ui/Button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { DomainAnalytics } from '@/components/domains/DomainAnalytics';
+import ExportDialog from '@/components/analytics/ExportDialog';
+import { exportDomainAnalytics } from '@/lib/api/domains';
 import { useDomain } from '@/hooks/useDomains';
+import { usePlanHistory } from '@/hooks/usePlanHistory';
+import { HistoryCut, HistoryReach } from '@/components/analytics/HistoryReach';
 import { toast } from 'sonner';
 import { format, subDays, subMonths } from 'date-fns';
 
@@ -35,6 +39,10 @@ export default function DomainAnalyticsPage() {
 
   // Fetch domain
   const { data: domain, isLoading, error, refetch } = useDomain(domainId);
+
+  // A range that starts before the analytics history of the plan would come
+  // back shorter than its label says, so it is not offered
+  const earliest = usePlanHistory()?.earliest;
 
   // Predefined date ranges
   const dateRanges = [
@@ -63,17 +71,14 @@ export default function DomainAnalyticsPage() {
       start: subMonths(new Date(), 12),
       end: new Date(),
     },
-  ];
+  ].filter((range) => !earliest || range.start >= earliest);
 
   const handleRefresh = () => {
     refetch();
     toast.success('Analytics refreshed');
   };
 
-  const handleExport = () => {
-    // TODO: Implement export functionality
-    toast.info('Export functionality coming soon');
-  };
+  const [exportOpen, setExportOpen] = React.useState(false);
 
   if (isLoading) {
     return (
@@ -152,7 +157,7 @@ export default function DomainAnalyticsPage() {
               </Button>
               <Button
                 variant="outline"
-                onClick={handleExport}
+                onClick={() => setExportOpen(true)}
                 className="border-white/20 bg-white/10 text-white hover:bg-white/20 hover:text-white backdrop-blur-sm"
               >
                 <Download className="mr-2 h-4 w-4" />
@@ -196,6 +201,8 @@ export default function DomainAnalyticsPage() {
             Showing data from {format(dateRange.start, 'PPP')} to{' '}
             {format(dateRange.end, 'PPP')}
           </p>
+          <HistoryReach className="mt-1" />
+          <HistoryCut start={dateRange.start} className="mt-1" />
         </CardContent>
       </Card>
 
@@ -205,6 +212,16 @@ export default function DomainAnalyticsPage() {
         startDate={dateRange.start}
         endDate={dateRange.end}
       />
+
+      {/* The clicks of the period that is shown, as a file */}
+      {exportOpen && (
+        <ExportDialog
+          open
+          onClose={() => setExportOpen(false)}
+          dateRange={dateRange}
+          download={(format, range) => exportDomainAnalytics(domainId, format, range)}
+        />
+      )}
     </div>
   );
 }

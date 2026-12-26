@@ -4,7 +4,8 @@ import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import { TrendingUp, TrendingDown, Link2, ExternalLink } from 'lucide-react';
-import { getTrendingLinks } from '@/lib/api/analytics';
+import { getTrending } from '@/lib/api/analytics';
+import { usePlanHistory } from '@/hooks/usePlanHistory';
 import type { DateRange } from '@/types/analytics';
 import { cn } from '@/lib/utils';
 
@@ -17,11 +18,17 @@ export default function TopLinksWidget({ dateRange }: TopLinksWidgetProps) {
   const days = (dateRange.end.getTime() - dateRange.start.getTime()) / (24 * 60 * 60 * 1000);
   const period = days <= 1 ? 'day' : days <= 7 ? 'week' : 'month';
 
-  const { data, isLoading, error } = useQuery({
+  const history = usePlanHistory();
+  const {
+    data: trending,
+    isLoading,
+    error,
+  } = useQuery({
     queryKey: ['analytics-top-links', period],
-    queryFn: () => getTrendingLinks(period, 10),
+    queryFn: () => getTrending(period, 10),
     refetchInterval: 60000,
   });
+  const data = trending?.links;
 
   if (error) {
     return (
@@ -42,6 +49,15 @@ export default function TopLinksWidget({ dateRange }: TopLinksWidgetProps) {
         </div>
       </CardHeader>
       <CardContent>
+        {trending?.isComparisonCut && (
+          <p className="mb-3 text-sm text-muted-foreground">
+            Growth is compared with the period before, which{' '}
+            {history
+              ? `the ${history.days} days of analytics history in your plan cover`
+              : 'the analytics history in your plan covers'}{' '}
+            only in part.
+          </p>
+        )}
         {isLoading ? (
           <div className="space-y-3">
             {[...Array(5)].map((_, i) => (

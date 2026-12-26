@@ -77,17 +77,28 @@ export async function getLinkById(id: string): Promise<Link> {
   return response.data.data!.link;
 }
 
+/** The answer to a create request */
+export interface CreatedLink {
+  link: Link;
+  /**
+   * The account had a link that is everything the request asked for, and the
+   * server returned that one instead of making a second
+   */
+  duplicate: boolean;
+}
+
 /**
  * Create a new shortened link
  */
-export async function createLink(data: CreateLinkData): Promise<Link> {
-  const response = await api.post<ApiResponse<{ link: Link }>>('/links/shorten', {
+export async function createLink(data: CreateLinkData): Promise<CreatedLink> {
+  const response = await api.post<ApiResponse<CreatedLink>>('/links/shorten', {
     ...data,
     customSlug: data.customSlug?.toLowerCase(),
     // Send an instant: the server must not guess the browser's time zone
     expiresAt: data.expiresAt ? new Date(data.expiresAt).toISOString() : undefined,
   });
-  return response.data.data!.link;
+  const { link, duplicate } = response.data.data!;
+  return { link, duplicate };
 }
 
 /**
@@ -190,22 +201,6 @@ export async function generateQRCode(
     { params: { format: 'base64' } }
   );
   return response.data.data!;
-}
-
-/**
- * Get link analytics summary
- */
-export async function getLinkAnalytics(linkId: string): Promise<{
-  totalClicks: number;
-  uniqueVisitors: number;
-  clicksByDate: { date: string; clicks: number }[];
-  topCountries: { country: string; countryCode: string; clicks: number; percentage: number }[];
-  topDevices: { device: string; clicks: number; percentage: number }[];
-  topBrowsers: { browser: string; clicks: number; percentage: number }[];
-  topReferrers: { referrer: string; type: string; clicks: number; percentage: number }[];
-}> {
-  const response = await api.get(`/analytics/link/${linkId}/summary`);
-  return response.data.data;
 }
 
 /** The backend's per-request limit for list pages and batch operations */

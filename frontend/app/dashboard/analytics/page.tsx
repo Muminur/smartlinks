@@ -10,7 +10,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { BarChart3, Download, Calendar, TrendingUp, Globe2, Monitor } from 'lucide-react';
 import { ChartSkeleton } from '@/components/ui/ChartSkeleton';
 import type { DateRange } from '@/types/analytics';
-import { rangeNotice } from '@/lib/api/analytics';
+import { exportAnalytics, rangeNotice } from '@/lib/api/analytics';
+import { HistoryCut, HistoryReach } from '@/components/analytics/HistoryReach';
 import type { Link } from '@/types';
 import { subDays } from 'date-fns';
 import { getLinks } from '@/lib/api/links';
@@ -42,6 +43,10 @@ const HourlyHeatmap = dynamic(() => import('@/components/analytics/HourlyHeatmap
 const ComparisonView = dynamic(() => import('@/components/analytics/ComparisonView'), {
   loading: () => <ChartSkeleton height="h-96" />,
   ssr: false,
+});
+
+const GeographicView = dynamic(() => import('@/components/analytics/GeographicView'), {
+  loading: () => <ChartSkeleton height="h-96" />,
 });
 
 const DateRangePicker = dynamic(() => import('@/components/analytics/DateRangePicker'));
@@ -108,11 +113,15 @@ export default function AnalyticsPage() {
         </div>
       </div>
 
-      {rangeNotice(dateRange) && (
-        <p role="status" className="text-right text-sm text-muted-foreground">
-          {rangeNotice(dateRange)}
-        </p>
-      )}
+      <div className="space-y-1 sm:text-right">
+        <HistoryReach />
+        <HistoryCut start={dateRange.start} />
+        {rangeNotice(dateRange) && (
+          <p role="status" className="text-sm text-muted-foreground">
+            {rangeNotice(dateRange)}
+          </p>
+        )}
+      </div>
 
       {/* Link Selector */}
       <Card className="p-4">
@@ -207,12 +216,7 @@ export default function AnalyticsPage() {
 
         {/* Geographic Tab */}
         <TabsContent value="geographic" className="space-y-6">
-          <Card className="p-6">
-            <h3 className="mb-4 text-lg font-semibold">Geographic Distribution</h3>
-            <p className="text-muted-foreground">
-              Map visualization will be added in future update
-            </p>
-          </Card>
+          <GeographicView linkId={selectedLink} dateRange={dateRange} />
         </TabsContent>
 
         {/* Devices Tab */}
@@ -240,8 +244,8 @@ export default function AnalyticsPage() {
       <ExportDialog
         open={exportDialogOpen}
         onClose={() => setExportDialogOpen(false)}
-        linkId={selectedLink}
         dateRange={dateRange}
+        download={(format, range) => exportAnalytics(selectedLink, format, range)}
       />
     </div>
   );

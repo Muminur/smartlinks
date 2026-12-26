@@ -12,7 +12,7 @@ import { visit } from './helpers/navigation';
 import {
   OWN_ID,
   makeLink,
-  makeUser,
+  makeUserRow,
   ok,
   page,
   renderPage,
@@ -33,17 +33,49 @@ const open = (url: string, ui: ReactNode, permissions: string[] | null) => {
   visit(url, { id: ticketId });
   signIn('admin');
   const responses: Record<string, unknown> = {
-    '/admin/users': page([makeUser()]),
+    '/admin/users': page([makeUserRow()]),
     '/admin/links': page([makeLink()]),
-    '/admin/payments': page([]),
+    '/admin/payments': page([
+      {
+        _id: 'e'.repeat(24),
+        userId: null,
+        planId: null,
+        transactionId: 'T-100',
+        amount: 19.99,
+        currency: 'USD',
+        status: 'completed',
+        paymentMethod: 'credit_card',
+        paymentGateway: '2checkout',
+      },
+    ]),
     '/admin/config': ok({
       configs: [
+        {
+          _id: '2',
+          key: 'announcement',
+          value: 'Back at 3 pm.',
+          type: 'string',
+          category: 'general',
+          applied: true,
+          defaultValue: '',
+          isDefault: false,
+        },
+        {
+          key: 'maintenance_mode',
+          value: false,
+          type: 'boolean',
+          category: 'system',
+          applied: true,
+          defaultValue: false,
+          isDefault: true,
+        },
         {
           _id: '1',
           key: 'max_links',
           value: 5,
           type: 'number',
           category: 'limits',
+          applied: false,
         },
       ],
     }),
@@ -166,9 +198,30 @@ describe('Admin permissions', () => {
     expect(await screen.findByText('max_links')).toBeInTheDocument();
     expect(await screen.findByText('backup_1_a')).toBeInTheDocument();
     expect(button('Create backup')).toBeInTheDocument();
-    expect(button(/^(Change|Restore|Delete) |^Add setting/)).toBeNull();
+    // The settings can be read, and nothing offers to change them
+    expect(screen.getByRole('switch', { name: 'Maintenance mode' })).toBeDisabled();
+    expect(screen.getByRole('textbox', { name: 'Announcement' })).toHaveValue('Back at 3 pm.');
+    expect(screen.getByRole('textbox', { name: 'Announcement' })).toHaveAttribute('readonly');
+    expect(button(/^(Save|Reset|Restore|Delete) /)).toBeNull();
     expect(screen.getByText('config:update')).toBeInTheDocument();
     expect(screen.getByText('backup:restore')).toBeInTheDocument();
+  });
+
+  it('offers refunds only to admins who may make them', async () => {
+    const { unmount } = open('/admin/payments', <AdminPaymentsPage />, ['audit:read']);
+    expect(await screen.findByText('T-100')).toBeInTheDocument();
+    expect(button('Refund T-100')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('columnheader', { name: 'Actions' })
+    ).not.toBeInTheDocument();
+    expect(screen.getByText('payments:refund')).toBeInTheDocument();
+    unmount();
+
+    open('/admin/payments', <AdminPaymentsPage />, ['audit:read', 'payments:refund']);
+    expect(
+      await screen.findByRole('button', { name: 'Refund T-100' })
+    ).toBeInTheDocument();
+    expect(screen.queryByText('payments:refund')).not.toBeInTheDocument();
   });
 
   it('shows tickets without the forms when they may only be read', async () => {

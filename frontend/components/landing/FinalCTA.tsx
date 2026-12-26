@@ -3,10 +3,16 @@
 import { motion } from 'framer-motion';
 import Link from 'next/link';
 import { ArrowRightIcon, SparklesIcon } from '@heroicons/react/24/outline';
+import { PLANS, formatPlanLimit } from '@/lib/constants';
+import { useIsRegistrationOpen } from '@/stores/site-settings-store';
+
+const freePlan = PLANS.FREE.features;
 
 export function FinalCTA() {
+  const registrationOpen = useIsRegistrationOpen();
+
   return (
-    <section className="relative overflow-hidden py-24">
+    <section className="relative overflow-clip py-24">
       {/* Orange gradient background */}
       <div className="absolute inset-0 -z-10">
         <div className="absolute inset-0 bg-gradient-to-br from-orange-500 via-orange-600 to-amber-600" />
@@ -55,17 +61,19 @@ export function FinalCTA() {
 
       <div className="relative mx-auto max-w-4xl px-4 text-center sm:px-6 lg:px-8">
         {/* Badge */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          whileInView={{ opacity: 1, y: 0 }}
-          viewport={{ once: true }}
-          transition={{ duration: 0.6 }}
-        >
-          <span className="inline-flex items-center gap-2 rounded-full bg-white/20 px-4 py-1.5 text-sm font-semibold text-white backdrop-blur-sm">
-            <SparklesIcon className="h-4 w-4" />
-            Start for free, no credit card required
-          </span>
-        </motion.div>
+        {registrationOpen && (
+          <motion.div
+            initial={{ opacity: 0, y: 20 }}
+            whileInView={{ opacity: 1, y: 0 }}
+            viewport={{ once: true }}
+            transition={{ duration: 0.6 }}
+          >
+            <span className="inline-flex items-center gap-2 rounded-full bg-white/20 px-4 py-1.5 text-sm font-semibold text-white backdrop-blur-sm">
+              <SparklesIcon className="h-4 w-4" />
+              Start for free, no credit card required
+            </span>
+          </motion.div>
+        )}
 
         {/* Headline */}
         <motion.h2
@@ -88,7 +96,15 @@ export function FinalCTA() {
           viewport={{ once: true }}
           transition={{ duration: 0.6, delay: 0.2 }}
         >
-          Join 50,000+ marketers, creators, and businesses who trust ShortLinks to manage and track their links.
+          {registrationOpen ? (
+            <>
+              Create a free account to manage your links and see their clicks. The Free plan
+              includes {formatPlanLimit(freePlan.maxLinks)} active links and{' '}
+              {formatPlanLimit(freePlan.maxClicksPerMonth)} tracked clicks per month.
+            </>
+          ) : (
+            'Registration is closed at the moment. If you have an account, sign in to manage your links and see their clicks.'
+          )}
         </motion.p>
 
         {/* CTA Buttons */}
@@ -100,10 +116,10 @@ export function FinalCTA() {
           transition={{ duration: 0.6, delay: 0.3 }}
         >
           <Link
-            href="/register"
+            href={registrationOpen ? '/register' : '/login'}
             className="group inline-flex items-center gap-2 rounded-xl bg-white px-8 py-4 text-lg font-bold text-orange-600 shadow-xl shadow-black/10 transition-all hover:scale-105 hover:shadow-2xl hover:shadow-black/20"
           >
-            Get Started Free
+            {registrationOpen ? 'Get Started Free' : 'Sign in'}
             <ArrowRightIcon className="h-5 w-5 transition-transform group-hover:translate-x-1" />
           </Link>
           <Link
@@ -114,7 +130,7 @@ export function FinalCTA() {
           </Link>
         </motion.div>
 
-        {/* Trust indicators */}
+        {/* What signing up commits you to */}
         <motion.div
           className="mt-12 flex flex-wrap items-center justify-center gap-8 text-sm text-white/70"
           initial={{ opacity: 0 }}
@@ -126,19 +142,21 @@ export function FinalCTA() {
             <svg className="h-5 w-5" fill="currentColor" viewBox="0 0 20 20">
               <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
             </svg>
-            Free forever plan
+            Free plan with no time limit
           </div>
+          {registrationOpen && (
+            <div className="flex items-center gap-2">
+              <svg className="h-5 w-5" fill="currentColor" viewBox="0 0 20 20">
+                <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
+              </svg>
+              No credit card to sign up
+            </div>
+          )}
           <div className="flex items-center gap-2">
             <svg className="h-5 w-5" fill="currentColor" viewBox="0 0 20 20">
               <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
             </svg>
-            No credit card required
-          </div>
-          <div className="flex items-center gap-2">
-            <svg className="h-5 w-5" fill="currentColor" viewBox="0 0 20 20">
-              <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
-            </svg>
-            Cancel anytime
+            Cancel a paid plan anytime
           </div>
         </motion.div>
       </div>

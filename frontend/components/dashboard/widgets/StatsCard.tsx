@@ -58,18 +58,21 @@ export function StatsCard({
               <div className="text-2xl font-bold">
                 {typeof value === 'number' ? value.toLocaleString() : value}
               </div>
-              {change !== undefined && (
+              {/* The label alone says what the figure covers when there is no change to report */}
+              {(change !== undefined || changeLabel) && (
                 <p className="text-xs text-muted-foreground mt-1">
-                  <span
-                    className={cn(
-                      'font-medium',
-                      isPositive ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'
-                    )}
-                  >
-                    {isPositive ? '+' : ''}
-                    {change}%
-                  </span>
-                  {changeLabel && ` ${changeLabel}`}
+                  {change !== undefined && (
+                    <span
+                      className={cn(
+                        'font-medium',
+                        isPositive ? 'text-green-600 dark:text-green-400' : 'text-red-600 dark:text-red-400'
+                      )}
+                    >
+                      {isPositive ? '+' : ''}
+                      {change}%{' '}
+                    </span>
+                  )}
+                  {changeLabel}
                 </p>
               )}
             </>

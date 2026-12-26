@@ -1,7 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import type { DomainFilters, AddDomainData, UpdateDomainData } from '@/lib/api/domains';
+import type { DomainFilters, AddDomainData } from '@/lib/api/domains';
 import * as domainsApi from '@/lib/api/domains';
+import { billingKeys } from '@/lib/api/billing';
+import { errorWithWait } from '@/lib/utils/format-wait';
+import { linksKeys } from './useLinks';
 
 /**
  * Query keys for domains
@@ -16,20 +19,21 @@ export const domainsKeys = {
   status: (id: string) => [...domainsKeys.all, 'status', id] as const,
   analytics: (id: string, params?: { startDate?: string; endDate?: string }) =>
     [...domainsKeys.all, 'analytics', id, params] as const,
-  sslInfo: (id: string) => [...domainsKeys.all, 'ssl-info', id] as const,
-  sslExpiration: (id: string) => [...domainsKeys.all, 'ssl-expiration', id] as const,
+  incomingTransfers: () => [...domainsKeys.all, 'incoming-transfers'] as const,
 };
 
 /**
  * Hook to fetch paginated domains with filters
  */
 export function useDomains(
-  filters?: DomainFilters & { page?: number; limit?: number }
+  filters?: DomainFilters & { page?: number; limit?: number },
+  { enabled = true }: { enabled?: boolean } = {}
 ) {
   return useQuery({
     queryKey: domainsKeys.list(filters || {}),
     queryFn: () => domainsApi.getDomains(filters),
     staleTime: 30000, // 30 seconds
+    enabled,
   });
 }
 
@@ -59,7 +63,8 @@ export function useDomainStatus(id: string) {
 }
 
 /**
- * Hook to add a new domain
+ * Hook to add a new domain. A refusal is left to the caller, which shows it in
+ * the dialog the request was made from.
  */
 export function useAddDomain() {
   const queryClient = useQueryClient();
@@ -68,10 +73,8 @@ export function useAddDomain() {
     mutationFn: (data: AddDomainData) => domainsApi.addDomain(data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: domainsKeys.lists() });
+      queryClient.invalidateQueries({ queryKey: billingKeys.usage });
       toast.success('Domain added successfully');
-    },
-    onError: (error: Error) => {
-      toast.error(error.message || 'Failed to add domain');
     },
   });
 }
@@ -95,9 +98,10 @@ export function useDeleteDomain() {
 }
 
 /**
- * Hook to verify a domain
+ * Hook to verify a domain. A failed check is an error whose message says what
+ * to fix; the caller shows it next to the instructions.
  */
-export function useVerifyDomain(failureMessage?: string) {
+export function useVerifyDomain() {
   const queryClient = useQueryClient();
 
   return useMutation({
@@ -113,28 +117,110 @@ export function useVerifyDomain(failureMessage?: string) {
         toast.info(data.message || 'Verification in progress');
       }
     },
-    onError: (error: Error) => {
-      toast.error(failureMessage ?? (error.message || 'Failed to verify domain'));
+  });
+}
+
+/**
+ * Hook to check the certificate that answers for a domain. The result is the
+ * mutation's data; the list is refreshed because the server stores what it found.
+ */
+export function useCheckCertificate() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (id: string) => domainsApi.checkCertificate(id),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: domainsKeys.lists() });
     },
   });
 }
 
 /**
- * Hook to update domain settings
+ * Hook to offer a domain to another account. Refusals are shown by the caller,
+ * in its dialog.
  */
-export function useUpdateDomain() {
+export function useOfferTransfer() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: ({ id, data }: { id: string; data: UpdateDomainData }) =>
-      domainsApi.updateDomain(id, data),
-    onSuccess: (data, variables) => {
+    mutationFn: ({ id, email }: { id: string; email: string }) =>
+      domainsApi.offerTransfer(id, email),
+    onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: domainsKeys.lists() });
-      queryClient.invalidateQueries({ queryKey: domainsKeys.detail(variables.id) });
-      toast.success('Domain updated successfully');
+    },
+  });
+}
+
+/**
+ * Hook to withdraw a transfer offer
+ */
+export function useCancelTransferOffer() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (id: string) => domainsApi.cancelTransferOffer(id),
+    onSuccess: () => {
+      toast.success('Transfer offer cancelled');
     },
     onError: (error: Error) => {
-      toast.error(error.message || 'Failed to update domain');
+      toast.error(errorWithWait(error, 'Failed to cancel the transfer offer'));
+    },
+    // Also after a failure: the offer may have been answered or have run out meanwhile
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: domainsKeys.lists() });
+    },
+  });
+}
+
+/**
+ * Hook to fetch the transfer offers made to the caller
+ */
+export function useIncomingTransfers() {
+  return useQuery({
+    queryKey: domainsKeys.incomingTransfers(),
+    queryFn: () => domainsApi.getIncomingTransfers(),
+    staleTime: 30000, // 30 seconds
+  });
+}
+
+/**
+ * Hook to accept a transfer offer. The domain arrives with its links, which
+ * count towards the plan. Refusals are shown by the caller, next to the offer.
+ */
+export function useAcceptTransfer() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (domainId: string) => domainsApi.acceptTransfer(domainId),
+    onSuccess: ({ domain, movedLinks }) => {
+      queryClient.invalidateQueries({ queryKey: linksKeys.all });
+      queryClient.invalidateQueries({ queryKey: billingKeys.usage });
+      toast.success(
+        `${domain.domain} is now yours, with ${movedLinks} link${movedLinks === 1 ? '' : 's'}.`
+      );
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: domainsKeys.all });
+    },
+  });
+}
+
+/**
+ * Hook to decline a transfer offer
+ */
+export function useDeclineTransfer() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (domainId: string) => domainsApi.declineTransfer(domainId),
+    onSuccess: () => {
+      toast.success('Transfer offer declined');
+    },
+    onError: (error: Error) => {
+      toast.error(errorWithWait(error, 'Failed to decline the transfer offer'));
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: domainsKeys.incomingTransfers() });
     },
   });
 }
@@ -154,29 +240,5 @@ export function useDomainAnalytics(
     queryFn: () => domainsApi.getDomainAnalytics(id, params),
     enabled: !!id,
     staleTime: 60000, // 1 minute
-  });
-}
-
-/**
- * Hook to fetch SSL certificate information
- */
-export function useSSLInfo(id: string) {
-  return useQuery({
-    queryKey: domainsKeys.sslInfo(id),
-    queryFn: () => domainsApi.getSSLInfo(id),
-    enabled: !!id,
-    staleTime: 300000, // 5 minutes
-  });
-}
-
-/**
- * Hook to check SSL expiration
- */
-export function useSSLExpiration(id: string) {
-  return useQuery({
-    queryKey: domainsKeys.sslExpiration(id),
-    queryFn: () => domainsApi.getSSLExpiration(id),
-    enabled: !!id,
-    staleTime: 300000, // 5 minutes
   });
 }

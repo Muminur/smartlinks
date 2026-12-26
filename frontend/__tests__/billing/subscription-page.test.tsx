@@ -5,6 +5,7 @@ import api, { navigation } from '@/lib/axios';
 import type { Plan, Subscription } from '@/lib/api/billing';
 import {
   checkout,
+  makeEndedSubscription,
   makePlan,
   makeSubscription,
   ok,
@@ -240,6 +241,59 @@ describe('auto-renew', () => {
 
     expect(await screen.findByText('Reactivated now')).toBeInTheDocument();
     expect(post).toHaveBeenCalledWith('/subscriptions/reactivate', {});
+  });
+});
+
+describe('a paid plan that has ended', () => {
+  beforeEach(() => {
+    mockParams = new URLSearchParams();
+    subscription = makeEndedSubscription();
+  });
+
+  it('says which plan ended, when, and which plan applies now', async () => {
+    renderWithClient(<SubscriptionPage />);
+
+    const notice = await screen.findByRole('status');
+    expect(notice).toHaveTextContent(
+      'Your Pro plan ended on December 10, 2026. You are on the Free plan now.'
+    );
+    expect(screen.queryByText('Inactive')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Reactivate' })).not.toBeInTheDocument();
+  });
+
+  it('leads from the notice to the plans', async () => {
+    const user = userEvent.setup();
+    renderWithClient(<SubscriptionPage />);
+
+    await user.click(within(await screen.findByRole('status')).getByRole('button', { name: 'See plans' }));
+
+    expect(screen.getByRole('tab', { name: 'Plans' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('calls a trial a trial', async () => {
+    subscription = makeEndedSubscription(true);
+    renderWithClient(<SubscriptionPage />);
+
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'Your Pro trial ended on December 10, 2026. You are on the Free plan now.'
+    );
+  });
+
+  it('says so on the settings tab as well', async () => {
+    mockParams = new URLSearchParams('tab=settings');
+    renderWithClient(<SubscriptionPage />);
+
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'Your Pro plan ended on December 10, 2026. You are on the Free plan now.'
+    );
+  });
+
+  it('shows no such notice for an ordinary free account or a running plan', async () => {
+    subscription = makeSubscription('pro');
+    renderWithClient(<SubscriptionPage />);
+
+    expect(await screen.findByText(/Auto-renews on January 15, 2027/)).toBeInTheDocument();
+    expect(screen.queryByText(/ended on/)).not.toBeInTheDocument();
   });
 });
 

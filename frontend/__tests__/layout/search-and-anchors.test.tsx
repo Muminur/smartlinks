@@ -70,7 +70,7 @@ describe('landing navigation', () => {
     ).matchAll(/'\/#([\w-]+)'/g);
     const ids = [...new Set([...anchors].map(match => match[1]))];
 
-    expect(ids).toContain('testimonials');
+    expect(ids).toContain('how-it-works');
     ids.forEach(id => expect(sections).toContain(`id="${id}"`));
   });
 
@@ -83,7 +83,7 @@ describe('landing navigation', () => {
     await user.click(button);
     expect(button).toHaveAttribute('aria-expanded', 'true');
     // The desktop link and the one in the menu
-    const links = screen.getAllByRole('link', { name: 'Testimonials' });
+    const links = screen.getAllByRole('link', { name: 'How it works' });
     expect(links).toHaveLength(2);
 
     await user.click(links[1]!);

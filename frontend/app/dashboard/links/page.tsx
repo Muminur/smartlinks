@@ -26,6 +26,7 @@ import {
   useBulkSetStatus,
 } from '@/hooks/useLinks';
 import { getLinkById } from '@/lib/api/links';
+import { SHORT_URL_BASE, shortUrlOf } from '@/lib/link-url';
 import type { Link, LinkFilters } from '@/types';
 import { useLinkStore } from '@/stores/link-store';
 import { toast } from 'sonner';
@@ -52,9 +53,6 @@ const ImportExportDialog = dynamic(() => import('@/components/links/ImportExport
   ssr: false,
 });
 
-// Use the backend URL for short links (where redirects are handled)
-// Falls back to environment variable or default backend URL
-const SHORT_URL_BASE = process.env.NEXT_PUBLIC_SHORT_URL_BASE || 'http://localhost:5000';
 
 /**
  * Handles /dashboard/links?create=1, ?import=1 and ?edit=<id>, then drops the
@@ -415,14 +413,14 @@ export default function LinksPage() {
           <QRCodeGenerator
             open={qrCodeModalOpen}
             onOpenChange={setQRCodeModalOpen}
-            url={`${SHORT_URL_BASE}/${selectedLink.slug}`}
+            url={shortUrlOf(selectedLink)}
             title={selectedLink.title || selectedLink.slug}
           />
 
           <ShareLinkDialog
             open={shareModalOpen}
             onOpenChange={setShareModalOpen}
-            url={`${SHORT_URL_BASE}/${selectedLink.slug}`}
+            url={shortUrlOf(selectedLink)}
             title={selectedLink.title || selectedLink.slug}
             onShowQRCode={() => {
               setShareModalOpen(false);

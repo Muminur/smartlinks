@@ -1,7 +1,8 @@
 'use client';
 
 import React from 'react';
-import { useForm } from 'react-hook-form';
+import Image from 'next/image';
+import { Controller, useForm, useWatch } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
   Link as LinkIcon,
@@ -39,7 +40,14 @@ import {
   useGetLinkPreview,
 } from '@/hooks/useLinks';
 import { debounce } from '@/lib/utils';
+import { isPlanRefusal } from '@/lib/plan-refusal';
+import { PlanRefusalNotice, PlansLink } from '@/components/billing/PlanRefusalNotice';
+import { usePlanFeature } from '@/hooks/usePlanFeature';
+import { LinkDomainField } from './LinkDomainField';
 import type { CreateLinkData } from '@/types';
+
+/** "Pro, Business and Enterprise" */
+const PLAN_NAMES = new Intl.ListFormat('en-GB', { style: 'long', type: 'conjunction' });
 
 interface CreateLinkModalProps {
   open: boolean;
@@ -54,6 +62,9 @@ export function CreateLinkModal({
 }: CreateLinkModalProps) {
   const [step, setStep] = React.useState<'basic' | 'advanced'>('basic');
   const [showPassword, setShowPassword] = React.useState(false);
+  // Known to be missing from the plan in force: the server would refuse the link
+  const passwords = usePlanFeature('passwordProtection');
+  const hasNoPasswords = passwords.included === false;
   const [customSlugStatus, setCustomSlugStatus] = React.useState<
     'idle' | 'checking' | 'available' | 'unavailable'
   >('idle');
@@ -64,14 +75,20 @@ export function CreateLinkModal({
     favicon?: string;
   } | null>(null);
 
-  const createMutation = useCreateLink();
-  const checkSlugMutation = useCheckSlugAvailability();
-  const getPreviewMutation = useGetLinkPreview();
+  // A refusal by the plan is shown in this dialog, above its buttons
+  const createMutation = useCreateLink({ showsPlanRefusal: true });
+  const planRefusal = isPlanRefusal(createMutation.error)
+    ? (createMutation.error as { message?: string }).message
+    : undefined;
+  // A mutation's mutateAsync stays the same function for the life of the dialog
+  const { mutateAsync: checkSlug } = useCheckSlugAvailability();
+  const { mutateAsync: fetchPreview } = useGetLinkPreview();
 
   const {
     register,
     handleSubmit,
-    watch,
+    control,
+    getValues,
     setValue,
     formState: { errors },
     reset,
@@ -82,15 +99,12 @@ export function CreateLinkModal({
     },
   });
 
-  const originalUrl = watch('originalUrl');
-  const customSlug = watch('customSlug');
-  const hasPassword = watch('password');
+  const [originalUrl, customSlug, hasPassword] = useWatch({
+    control,
+    name: ['originalUrl', 'customSlug', 'password'],
+  });
 
-  // Stable reference to mutation function
-  const checkSlugRef = React.useRef(checkSlugMutation);
-  checkSlugRef.current = checkSlugMutation;
-
-  // Debounced slug availability check - stable reference, no mutation in deps
+  // Debounced slug availability check
   const checkSlugDebounced = React.useMemo(
     () =>
       debounce(((slug: string) => {
@@ -100,13 +114,13 @@ export function CreateLinkModal({
         }
 
         setCustomSlugStatus('checking');
-        checkSlugRef.current.mutateAsync(slug).then((result) => {
+        checkSlug(slug).then((result) => {
           setCustomSlugStatus(result.available ? 'available' : 'unavailable');
         }).catch(() => {
           setCustomSlugStatus('idle');
         });
       }) as (...args: unknown[]) => unknown, 500),
-    [] // Empty deps - uses ref for mutation
+    [checkSlug]
   );
 
   // Watch custom slug and check availability
@@ -118,20 +132,16 @@ export function CreateLinkModal({
     }
   }, [customSlug, checkSlugDebounced]);
 
-  // Stable reference to preview mutation
-  const getPreviewRef = React.useRef(getPreviewMutation);
-  getPreviewRef.current = getPreviewMutation;
-
   // Fetch URL metadata when URL changes
   React.useEffect(() => {
     if (originalUrl && originalUrl.length > 10) {
       const timeoutId = setTimeout(async () => {
         try {
-          const metadata = await getPreviewRef.current.mutateAsync(originalUrl);
+          const metadata = await fetchPreview(originalUrl);
           setUrlMetadata(metadata);
 
           // Auto-fill title if empty
-          if (metadata.title && !watch('title')) {
+          if (metadata.title && !getValues('title')) {
             setValue('title', metadata.title);
           }
         } catch {
@@ -142,7 +152,7 @@ export function CreateLinkModal({
       return () => clearTimeout(timeoutId);
     }
     return undefined;
-  }, [originalUrl, setValue, watch]);
+  }, [originalUrl, setValue, getValues, fetchPreview]);
 
   const onSubmit = async (data: CreateLinkFormData) => {
     // Clean form data before sending - remove empty strings and NaN values
@@ -150,6 +160,9 @@ export function CreateLinkModal({
       originalUrl: data.originalUrl,
     };
 
+    if (data.domain) {
+      cleanData.domain = data.domain;
+    }
     if (data.customSlug && data.customSlug.trim() !== '') {
       cleanData.customSlug = data.customSlug.trim();
     }
@@ -170,7 +183,7 @@ export function CreateLinkModal({
     }
 
     createMutation.mutate(cleanData as unknown as CreateLinkData, {
-      onSuccess: (link) => {
+      onSuccess: ({ link }) => {
         reset();
         setStep('basic');
         setUrlMetadata(null);
@@ -185,6 +198,7 @@ export function CreateLinkModal({
     setStep('basic');
     setUrlMetadata(null);
     setCustomSlugStatus('idle');
+    createMutation.reset();
     onOpenChange(false);
   };
 
@@ -231,9 +245,14 @@ export function CreateLinkModal({
                 <div className="rounded-lg border bg-muted/50 p-4">
                   <div className="flex gap-3">
                     {urlMetadata.favicon && (
-                      <img
+                      // The icon is on the destination's own server: the browser
+                      // loads it from there, not through this app's image optimizer
+                      <Image
                         src={urlMetadata.favicon}
                         alt=""
+                        width={40}
+                        height={40}
+                        unoptimized
                         className="h-10 w-10 rounded"
                       />
                     )}
@@ -250,6 +269,15 @@ export function CreateLinkModal({
                   </div>
                 </div>
               )}
+
+              {/* Domain */}
+              <Controller
+                control={control}
+                name="domain"
+                render={({ field }) => (
+                  <LinkDomainField value={field.value ?? ''} onChange={field.onChange} />
+                )}
+              />
 
               {/* Custom Slug */}
               <div className="space-y-2">
@@ -384,12 +412,15 @@ export function CreateLinkModal({
                     id="password"
                     type={showPassword ? 'text' : 'password'}
                     placeholder="Enter password"
+                    disabled={hasNoPasswords}
+                    aria-describedby={hasNoPasswords ? 'password-plan-note' : undefined}
                     {...register('password')}
                   />
                   {hasPassword && (
                     <button
                       type="button"
                       onClick={() => setShowPassword(!showPassword)}
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
                       className="absolute right-3 top-3"
                     >
                       {showPassword ? (
@@ -400,6 +431,14 @@ export function CreateLinkModal({
                     </button>
                   )}
                 </div>
+                {hasNoPasswords && (
+                  <p id="password-plan-note" className="text-sm text-muted-foreground">
+                    Password protection is not included in your plan.
+                    {passwords.availableIn.length > 0 &&
+                      ` It comes with ${PLAN_NAMES.format(passwords.availableIn)}.`}{' '}
+                    <PlansLink className="text-foreground" />
+                  </p>
+                )}
                 {errors.password && (
                   <p className="text-sm text-destructive">
                     {errors.password.message}
@@ -409,6 +448,8 @@ export function CreateLinkModal({
 
             </>
           )}
+
+          {planRefusal && <PlanRefusalNotice message={planRefusal} />}
 
           {/* Form Actions */}
           <div className="flex justify-between gap-3">

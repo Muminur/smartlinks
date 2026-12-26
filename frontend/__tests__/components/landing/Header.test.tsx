@@ -177,7 +177,7 @@ describe('Header', () => {
 
       expect(screen.getByRole('link', { name: /features/i })).toBeInTheDocument();
       expect(screen.getByRole('link', { name: /pricing/i })).toBeInTheDocument();
-      expect(screen.getByRole('link', { name: /testimonials/i })).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: /how it works/i })).toBeInTheDocument();
       expect(screen.getByRole('link', { name: /faq/i })).toBeInTheDocument();
     });
 

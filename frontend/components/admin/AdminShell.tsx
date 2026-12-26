@@ -17,6 +17,7 @@ import { authApi } from '@/lib/api/auth';
 import { cn, getInitials } from '@/lib/utils';
 import { useAuthStore } from '@/stores/auth-store';
 import { useUIStore } from '@/stores/ui-store';
+import { useIsInMaintenance } from '@/stores/site-settings-store';
 import { drawerClasses, useDrawer } from '@/hooks/useDrawer';
 import { isNavItemActive } from '@/lib/nav';
 import { SkeletonTable } from '@/components/ui/skeleton';
@@ -42,6 +43,7 @@ function Shell({
   children: ReactNode;
 }) {
   const pathname = usePathname();
+  const inMaintenance = useIsInMaintenance();
   const canOpen = useCanOpen();
   const user = useAuthStore(state => state.user);
   const logout = useAuthStore(state => state.logout);
@@ -220,6 +222,19 @@ function Shell({
               'Admin'}
           </h1>
         </header>
+        {inMaintenance && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-yellow-300 bg-yellow-50 px-4 py-2 text-sm text-yellow-900 sm:px-6 dark:border-yellow-900 dark:bg-yellow-950 dark:text-yellow-100"
+          >
+            <span>
+              Maintenance mode is on. Everyone outside the admin console sees a maintenance page.
+            </span>
+            <Link href="/admin/settings" className="font-medium underline">
+              Open settings
+            </Link>
+          </div>
+        )}
         <main id="main-content" className="flex-1">
           <div className="container mx-auto p-4 sm:p-6 lg:p-8">
             {isLoading ? (

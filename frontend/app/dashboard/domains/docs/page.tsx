@@ -27,9 +27,25 @@ import {
 } from '@/components/ui/accordion';
 import { Badge } from '@/components/ui/badge';
 import { toast } from 'sonner';
+import { useQuery } from '@tanstack/react-query';
+import { billingKeys, formatLimit, getPlans, TIER_ORDER } from '@/lib/api/billing';
 
 export default function DomainDocsPage() {
   const router = useRouter();
+
+  // How many custom domains each plan includes, as the server enforces it
+  const { data: plans } = useQuery({
+    queryKey: billingKeys.plans,
+    queryFn: getPlans,
+    staleTime: 1000 * 60 * 10,
+  });
+  const domainsByPlan = TIER_ORDER.flatMap((tier) => {
+    const plan = plans?.find((candidate) => candidate.tier === tier);
+    if (!plan) return [];
+    const { customDomains } = plan.features;
+    const amount = customDomains === 0 ? 'none' : formatLimit(customDomains).toLowerCase();
+    return [`${plan.name}: ${amount}`];
+  });
 
   const copyToClipboard = (text: string) => {
     navigator.clipboard.writeText(text);
@@ -117,7 +133,11 @@ export default function DomainDocsPage() {
               <div>
                 <p className="font-semibold">Verify your domain</p>
                 <p className="text-sm text-muted-foreground">
-                  Click &quot;Verify Domain&quot; to confirm DNS records are properly configured
+                  Click &quot;Verify Domain&quot; to confirm DNS records are properly configured. A
+                  domain that serves its own website can be verified with a file or a meta tag on
+                  that site instead: choose the method when you add the domain. Until it is
+                  verified a domain is not reserved, and another account can add the same name and
+                  verify it first.
                 </p>
               </div>
             </li>
@@ -126,9 +146,10 @@ export default function DomainDocsPage() {
                 ✓
               </div>
               <div>
-                <p className="font-semibold">Start creating branded links!</p>
+                <p className="font-semibold">Create links on your domain</p>
                 <p className="text-sm text-muted-foreground">
-                  Your domain is ready to use for custom short links
+                  Choose the domain under &quot;Domain&quot; when you create a link. For HTTPS, see
+                  &quot;SSL Certificates&quot; below.
                 </p>
               </div>
             </li>
@@ -462,54 +483,65 @@ export default function DomainDocsPage() {
             <Lock className="h-5 w-5 text-orange-600" />
             SSL Certificates
           </CardTitle>
-          <CardDescription>
-            Automatic HTTPS encryption for your custom domains
-          </CardDescription>
+          <CardDescription>HTTPS for your custom domains</CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
           <p className="text-sm text-muted-foreground">
-            All custom domains automatically receive free SSL certificates from Let&apos;s Encrypt,
-            ensuring secure HTTPS connections for your short links.
+            A certificate for your domain is not issued automatically. This service answers every
+            domain with one certificate, and your domain works over HTTPS once the operator of the
+            service has added its name to that certificate. Until then, browsers show a certificate
+            warning when someone opens a link on your domain. After your domain is verified, ask
+            for it to be added through{' '}
+            <Link href="/dashboard/support" className="text-orange-600 hover:underline">
+              Support
+            </Link>
+            .
           </p>
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div className="rounded-lg border border-border p-4 space-y-2">
               <div className="flex items-center gap-2">
-                <CheckCircle2 className="h-5 w-5 text-green-600" />
-                <h3 className="font-semibold">Automatic Provisioning</h3>
-              </div>
-              <p className="text-sm text-muted-foreground">
-                SSL certificates are automatically issued once your domain is verified
-              </p>
-            </div>
-
-            <div className="rounded-lg border border-border p-4 space-y-2">
-              <div className="flex items-center gap-2">
-                <CheckCircle2 className="h-5 w-5 text-green-600" />
-                <h3 className="font-semibold">Auto-Renewal</h3>
-              </div>
-              <p className="text-sm text-muted-foreground">
-                Certificates automatically renew before expiration (every 90 days)
-              </p>
-            </div>
-
-            <div className="rounded-lg border border-border p-4 space-y-2">
-              <div className="flex items-center gap-2">
                 <Shield className="h-5 w-5 text-blue-600" />
-                <h3 className="font-semibold">Industry Standard</h3>
+                <h3 className="font-semibold">One certificate for the service</h3>
               </div>
               <p className="text-sm text-muted-foreground">
-                Let&apos;s Encrypt certificates are trusted by all major browsers
+                The server presents the same certificate for every domain. A domain is secure
+                only if its name is on that certificate.
               </p>
             </div>
 
             <div className="rounded-lg border border-border p-4 space-y-2">
               <div className="flex items-center gap-2">
-                <Zap className="h-5 w-5 text-orange-600" />
-                <h3 className="font-semibold">Zero Configuration</h3>
+                <Server className="h-5 w-5 text-orange-600" />
+                <h3 className="font-semibold">Added by the operator</h3>
               </div>
               <p className="text-sm text-muted-foreground">
-                No manual certificate management or configuration required
+                The operator adds your domain and has the certificate issued again. Your DNS
+                records must already point to the service, because each name is checked over
+                HTTP (port 80) at that moment.
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-border p-4 space-y-2">
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="h-5 w-5 text-green-600" />
+                <h3 className="font-semibold">Renewed with the service</h3>
+              </div>
+              <p className="text-sm text-muted-foreground">
+                Once your domain is on the certificate, it is renewed together with it on the
+                server. You cannot upload a certificate of your own.
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-border p-4 space-y-2">
+              <div className="flex items-center gap-2">
+                <AlertCircle className="h-5 w-5 text-orange-600" />
+                <h3 className="font-semibold">Check it yourself</h3>
+              </div>
+              <p className="text-sm text-muted-foreground">
+                No e-mail is sent about certificates. On the Domains page, choose &quot;Check
+                certificate&quot; in the menu of the domain to see the certificate that answers
+                for it and whether it lists your domain, or open one of its links in a browser.
               </p>
             </div>
           </div>
@@ -564,26 +596,33 @@ export default function DomainDocsPage() {
             </AccordionItem>
 
             <AccordionItem value="ssl-issues">
-              <AccordionTrigger>SSL certificate not provisioning</AccordionTrigger>
+              <AccordionTrigger>Browser shows a certificate warning</AccordionTrigger>
               <AccordionContent>
                 <div className="space-y-3 pt-2 text-sm">
-                  <p className="font-semibold">Common SSL issues:</p>
+                  <p className="font-semibold">Why HTTPS may not work on your domain:</p>
                   <ul className="list-disc list-inside space-y-2 ml-2">
                     <li>
-                      <strong>Domain not verified:</strong> SSL certificates are only issued after
-                      successful domain verification
+                      <strong>Domain not on the certificate yet:</strong> The operator of the
+                      service adds each custom domain by hand. Ask through{' '}
+                      <Link href="/dashboard/support" className="text-orange-600 hover:underline">
+                        Support
+                      </Link>{' '}
+                      once your domain is verified
                     </li>
                     <li>
-                      <strong>Firewall blocking port 80:</strong> Let&apos;s Encrypt needs HTTP (port
-                      80) access for validation
+                      <strong>DNS not pointing to the service:</strong> Your domain can only be
+                      added while its DNS records point here and it can be reached over HTTP
+                      (port 80)
                     </li>
                     <li>
-                      <strong>CAA records blocking:</strong> Check if your domain has CAA records
-                      that might block Let&apos;s Encrypt
+                      <strong>CAA records blocking:</strong> If your domain has CAA records, they
+                      must allow the certificate authority the service uses (Let&apos;s Encrypt in
+                      the standard installation)
                     </li>
                     <li>
-                      <strong>Rate limits:</strong> Let&apos;s Encrypt has rate limits. If you hit
-                      them, wait 1 week before retrying
+                      <strong>A proxy in front of your domain:</strong> If your DNS provider
+                      proxies the traffic, visitors see the proxy&apos;s certificate and its
+                      settings decide how it connects to the service
                     </li>
                   </ul>
                 </div>
@@ -597,12 +636,17 @@ export default function DomainDocsPage() {
                   <p className="font-semibold">Troubleshooting redirect issues:</p>
                   <ul className="list-disc list-inside space-y-2 ml-2">
                     <li>
-                      <strong>Domain not set as default:</strong> Make sure to set your custom
-                      domain as the default in domain settings
+                      <strong>Link created on another domain:</strong> A custom domain serves only
+                      the links that were created on it. Choose your domain under &quot;Domain&quot;
+                      in the Create Link dialog
                     </li>
                     <li>
-                      <strong>Link created before domain setup:</strong> Links use the domain
-                      active at creation time
+                      <strong>Link created before domain setup:</strong> The domain of a link
+                      cannot be changed afterwards. Create the link again on your domain
+                    </li>
+                    <li>
+                      <strong>Domain not verified or not active:</strong> Only a verified, active
+                      domain can be chosen for new links
                     </li>
                     <li>
                       <strong>Browser caching:</strong> Clear your browser cache or try in
@@ -683,9 +727,13 @@ export default function DomainDocsPage() {
               <AccordionTrigger>Do I need to configure SSL manually?</AccordionTrigger>
               <AccordionContent>
                 <p className="text-sm pt-2">
-                  No! SSL certificates are automatically provisioned via Let&apos;s Encrypt once your
-                  domain is verified. Certificates also auto-renew before expiration, so you never
-                  have to worry about manual SSL management.
+                  You cannot install a certificate yourself, and none is issued automatically.
+                  The operator of the service adds your verified domain to the certificate of the
+                  service; ask for it through{' '}
+                  <Link href="/dashboard/support" className="text-orange-600 hover:underline">
+                    Support
+                  </Link>
+                  . From then on the certificate is renewed on the server with your domain on it.
                 </p>
               </AccordionContent>
             </AccordionItem>
@@ -694,9 +742,12 @@ export default function DomainDocsPage() {
               <AccordionTrigger>Can I use multiple custom domains?</AccordionTrigger>
               <AccordionContent>
                 <p className="text-sm pt-2">
-                  Yes! The number of custom domains you can add depends on your plan tier. Free
-                  plans typically allow 1 domain, while Business and Enterprise plans support
-                  multiple domains. Check your plan details for specific limits.
+                  That depends on your plan
+                  {domainsByPlan.length > 0 && ` (${domainsByPlan.join(', ')})`}. The{' '}
+                  <Link href="/dashboard/subscription" className="text-orange-600 hover:underline">
+                    Subscription page
+                  </Link>{' '}
+                  shows how many you have used.
                 </p>
               </AccordionContent>
             </AccordionItem>
@@ -706,8 +757,9 @@ export default function DomainDocsPage() {
               <AccordionContent>
                 <p className="text-sm pt-2">
                   If your domain registration expires, all short links using that domain will stop
-                  working. We recommend setting up auto-renewal with your registrar and adding
-                  payment alerts. You&apos;ll also receive email notifications before domain expiration.
+                  working. This service does not watch your registration and sends no reminders, so
+                  switch on automatic renewal at your registrar and keep your payment details there
+                  up to date.
                 </p>
               </AccordionContent>
             </AccordionItem>
@@ -715,14 +767,20 @@ export default function DomainDocsPage() {
             <AccordionItem value="faq-6">
               <AccordionTrigger>Can I transfer my domain to another user?</AccordionTrigger>
               <AccordionContent>
-                <p className="text-sm pt-2">
-                  Yes, through our support team:{' '}
-                  <Link href="/dashboard/support" className="text-orange-600 hover:underline">
-                    contact support
-                  </Link>
-                  . The new owner needs a Business or Enterprise plan with room for the links on
-                  that domain.
-                </p>
+                <div className="space-y-2 pt-2 text-sm">
+                  <p>
+                    Yes. On the Domains page, choose &quot;Transfer to another account&quot; in the
+                    menu of a verified domain and enter the email address of the receiving account.
+                    If that address has an account with a verified email address, it sees the offer
+                    on its own Domains page and can accept or decline it within 7 days. You can
+                    cancel the offer until then.
+                  </p>
+                  <p>
+                    When the offer is accepted, the domain and the links you created on it move to
+                    the other account. The new owner needs a plan with room for another custom
+                    domain and for the active links on that domain.
+                  </p>
+                </div>
               </AccordionContent>
             </AccordionItem>
           </Accordion>

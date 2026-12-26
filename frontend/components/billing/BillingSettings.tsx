@@ -20,6 +20,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/Input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
+import { EndedPlanNotice } from './EndedPlanNotice';
 import {
   describeBillingError,
   formatBillingDate,
@@ -307,24 +308,27 @@ export function BillingSettings({
 
   if (subscription.currentPlan === 'free') {
     return (
-      <Card>
-        <CardHeader>
-          <CardTitle>Billing Settings</CardTitle>
-          <CardDescription>
-            You are on the Free plan, so there is no renewal or payment method to manage.
-          </CardDescription>
-        </CardHeader>
-      </Card>
+      <div className="space-y-6">
+        <EndedPlanNotice subscription={subscription} />
+        <Card>
+          <CardHeader>
+            <CardTitle>Billing Settings</CardTitle>
+            <CardDescription>
+              You are on the Free plan, so there is no renewal or payment method to manage.
+            </CardDescription>
+          </CardHeader>
+        </Card>
+      </div>
     );
   }
 
-  const { autoRenew, isTrial, isActive } = subscription;
+  const { autoRenew, isTrial } = subscription;
   const endDate = formatBillingDate(subscription.endDate);
   const status = isTrial
     ? 'A trial does not renew. Choose a plan to keep your features.'
     : autoRenew
       ? `On. Your subscription renews ${endDate ? `on ${endDate}` : 'automatically'}.`
-      : `Off. Your subscription ${isActive ? 'ends' : 'ended'} ${
+      : `Off. Your subscription ends ${
           endDate ? `on ${endDate}` : 'at the end of the current period'
         }.`;
 
@@ -349,7 +353,7 @@ export function BillingSettings({
               id="auto-renew"
               checked={autoRenew}
               onCheckedChange={(enabled) => setDialog(enabled ? 'enable' : 'disable')}
-              disabled={isTrial || (!autoRenew && !isActive)}
+              disabled={isTrial}
               aria-describedby="auto-renew-status"
             />
           </div>

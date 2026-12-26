@@ -4,20 +4,21 @@ import {
   Hero,
   Features,
   Pricing,
-  Testimonials,
+  HowItWorks,
   FAQ,
   FinalCTA,
   Footer,
   CookieConsent,
 } from '@/components/landing';
+import { AnnouncementBanner } from '@/components/sitewide/AnnouncementBanner';
 
 // Enable Incremental Static Regeneration - revalidate every 1 hour
 export const revalidate = 3600;
 
 // Static metadata for SEO
 export const metadata: Metadata = {
-  title: 'ShortLinks - Free URL Shortener with Analytics & Custom Domains',
-  description: 'Create short, memorable links. Track clicks with real-time analytics. Custom domains, QR codes, and enterprise security. Free to use.',
+  title: 'ShortLinks - URL Shortener with Analytics, QR Codes & Custom Domains',
+  description: 'Create short links and QR codes, and see clicks by country, device and referrer. The Free plan includes 50 active links; paid plans add custom domains and password-protected links.',
   keywords: ['url shortener', 'link shortener', 'analytics', 'custom domains', 'qr code', 'link tracking'],
   // openGraph/twitter are inherited from the root layout. Declaring them here
   // would replace them and drop the generated app/opengraph-image.
@@ -26,6 +27,8 @@ export const metadata: Metadata = {
 export default function Home() {
   return (
     <div className="flex min-h-screen flex-col bg-background">
+      <AnnouncementBanner />
+
       {/* Navigation */}
       <Header />
 
@@ -42,9 +45,9 @@ export default function Home() {
         {/* Pricing Section */}
         <Pricing />
 
-        {/* Testimonials Section */}
-        <section id="testimonials">
-          <Testimonials />
+        {/* How It Works Section */}
+        <section id="how-it-works">
+          <HowItWorks />
         </section>
 
         {/* FAQ Section */}

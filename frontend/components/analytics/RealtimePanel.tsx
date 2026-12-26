@@ -8,6 +8,8 @@ import { Activity, MapPin, Monitor, Globe, ExternalLink, Clock, Wifi, WifiOff } 
 import type { RealtimeClick } from '@/types/analytics';
 import { formatDistanceToNow } from 'date-fns';
 import { getPerformance, getUserAnalytics } from '@/lib/api/analytics';
+import { historyLabel } from '@/lib/analytics-retention';
+import { usePlanHistory } from '@/hooks/usePlanHistory';
 import { useWebSocket } from '@/hooks/useWebSocket';
 import type { RealtimeClickEvent } from '@/lib/websocket';
 
@@ -94,6 +96,7 @@ function ClickItem({ click, isNew = false }: { click: RealtimeClick; isNew?: boo
 
 export default function RealtimePanel({ linkId }: RealtimePanelProps) {
   const isGlobalView = linkId === 'all';
+  const history = usePlanHistory();
   const [now, setNow] = useState(() => Date.now());
   const live = useWebSocket({
     linkId: isGlobalView ? undefined : linkId,
@@ -115,7 +118,7 @@ export default function RealtimePanel({ linkId }: RealtimePanelProps) {
 
   const { data: totalClicks, isLoading } = useQuery({
     queryKey: ['analytics-realtime-total', linkId],
-    // Both of these are all-time totals
+    // Both of these count over the whole analytics history of the plan
     queryFn: async () =>
       isGlobalView
         ? (await getUserAnalytics()).totalClicks
@@ -124,7 +127,11 @@ export default function RealtimePanel({ linkId }: RealtimePanelProps) {
   });
 
   const stats = [
-    { title: 'Total Clicks', value: totalClicks ?? (isLoading ? '-' : 'N/A'), icon: Activity },
+    {
+      title: `Clicks, ${historyLabel(history)}`,
+      value: totalClicks ?? (isLoading ? '-' : 'N/A'),
+      icon: Activity,
+    },
     { title: 'Received Live', value: clicks.length, icon: Monitor },
     { title: 'Last 5 Minutes', value: lastFiveMinutes, icon: Clock },
   ];

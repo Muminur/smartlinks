@@ -28,6 +28,8 @@ import {
   type UpdateLinkFormData,
 } from '@/lib/validations/link-validations';
 import { useUpdateLink, useDeleteLink } from '@/hooks/useLinks';
+import { isPlanRefusal } from '@/lib/plan-refusal';
+import { PlanRefusalNotice } from '@/components/billing/PlanRefusalNotice';
 import type { Link, UpdateLinkData } from '@/types';
 
 /** Formats an ISO instant for a datetime-local input, in the browser's time zone */
@@ -50,7 +52,13 @@ export function EditLinkModal({
 }: EditLinkModalProps) {
   const [showDeleteDialog, setShowDeleteDialog] = React.useState(false);
 
-  const updateMutation = useUpdateLink();
+  // A refusal by the plan (activating a link beyond the plan's number) is
+  // shown in this dialog, above its buttons
+  const updateMutation = useUpdateLink({ showsPlanRefusal: true });
+  const { reset: clearRefusal } = updateMutation;
+  const planRefusal = isPlanRefusal(updateMutation.error)
+    ? (updateMutation.error as { message?: string }).message
+    : undefined;
   const deleteMutation = useDeleteLink();
 
   const {
@@ -113,6 +121,7 @@ export function EditLinkModal({
 
   React.useEffect(() => {
     if (open) {
+      clearRefusal();
       reset({
         title: link.title || '',
         description: link.description || '',
@@ -122,7 +131,7 @@ export function EditLinkModal({
         maxClicks: link.maxClicks || undefined,
       });
     }
-  }, [open, link, reset]);
+  }, [open, link, reset, clearRefusal]);
 
   return (
     <>
@@ -246,6 +255,8 @@ export function EditLinkModal({
                 </p>
               )}
             </div>
+
+            {planRefusal && <PlanRefusalNotice message={planRefusal} />}
 
             {/* Form Actions */}
             <div className="flex justify-between gap-3">

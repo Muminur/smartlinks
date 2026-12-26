@@ -23,6 +23,7 @@ import { PaymentForm, useCheckoutRedirect } from '@/components/billing/PaymentFo
 import { PlanChange } from '@/components/billing/PlanChange';
 import { UsageQuota } from '@/components/billing/UsageQuota';
 import { AutoRenewDialog, BillingSettings } from '@/components/billing/BillingSettings';
+import { EndedPlanNotice } from '@/components/billing/EndedPlanNotice';
 import {
   PaymentNotifications,
   usePaymentNotifications,
@@ -89,8 +90,7 @@ function renewalText(subscription: Subscription): string {
   if (subscription.currentPlan === 'free') return 'No renewal date';
   if (subscription.isTrial) return endDate ? `Trial ends on ${endDate}` : 'Trial';
   if (subscription.autoRenew) return endDate ? `Auto-renews on ${endDate}` : 'Auto-renews';
-  const verb = subscription.isActive ? 'Ends' : 'Ended';
-  return endDate ? `${verb} on ${endDate}` : 'Does not renew';
+  return endDate ? `Ends on ${endDate}` : 'Does not renew';
 }
 
 function LoadError({ what, onRetry }: { what: string; onRetry: () => void }) {
@@ -225,10 +225,9 @@ function SubscriptionContent() {
 
   const prorationMutation = useMutation({ mutationFn: calculateProration, retry: false });
 
-  // Nothing is credited for a trial or a lapsed plan, so any paid plan is a new purchase
-  const canBuyCurrentPlan = Boolean(
-    subscription && (subscription.isTrial || !subscription.isActive)
-  );
+  // Nothing is credited for a trial, so any paid plan is a new purchase. A plan
+  // that has ended is reported as the free plan, from which every paid plan is one.
+  const canBuyCurrentPlan = Boolean(subscription?.isTrial);
 
   const handleSelectPlan = async (plan: Plan) => {
     if (!subscription) return;
@@ -266,7 +265,6 @@ function SubscriptionContent() {
   const canReactivate =
     subscription !== undefined &&
     currentPlanTier !== 'free' &&
-    subscription.isActive &&
     !subscription.autoRenew &&
     !subscription.isTrial;
   const endDate = formatBillingDate(subscription?.endDate);
@@ -320,6 +318,14 @@ function SubscriptionContent() {
             <CardContent>
               {subscription ? (
                 <div className="space-y-6">
+                  <EndedPlanNotice
+                    subscription={subscription}
+                    action={
+                      <Button variant="outline" size="sm" onClick={() => setActiveTab('plans')}>
+                        See plans
+                      </Button>
+                    }
+                  />
                   <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
                     <div>
                       <div className="flex items-center gap-3 mb-2">
@@ -327,9 +333,7 @@ function SubscriptionContent() {
                           {subscription.planDetails?.name || currentPlanTier}
                         </h2>
                         {subscription.isTrial && <Badge className="bg-purple-500">Trial</Badge>}
-                        <Badge className={subscription.isActive ? 'bg-green-500' : 'bg-gray-500'}>
-                          {subscription.isActive ? 'Active' : 'Inactive'}
-                        </Badge>
+                        <Badge className="bg-green-500">Active</Badge>
                       </div>
                       <p className="text-muted-foreground">
                         {subscription.planDetails && (
@@ -450,7 +454,7 @@ function SubscriptionContent() {
               </CardHeader>
               <CardContent>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  {listFeatures(subscription.planDetails.features).map(
+                  {listFeatures(subscription.planDetails).map(
                     ({ key, label, value, included }) => {
                       const Icon = included ? CheckCircleIcon : MinusCircleIcon;
                       return (

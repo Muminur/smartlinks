@@ -23,8 +23,8 @@ export default function CookiesPage() {
           <code>auth-storage</code>).
         </li>
         <li>
-          Theme and sidebar settings, link list filters and your preferred domain (
-          <code>ui-storage</code>, <code>link-storage</code>, <code>preferred-domain-id</code>).
+          Theme and sidebar settings and link list filters (<code>ui-storage</code>,{' '}
+          <code>link-storage</code>).
         </li>
         <li>
           Notifications and recent searches (<code>notification-storage</code>,{' '}
@@ -32,6 +32,10 @@ export default function CookiesPage() {
         </li>
         <li>
           Your answer to the cookie banner (<code>cookie-consent</code>).
+        </li>
+        <li>
+          The announcement you closed, so that it is not shown again (
+          <code>announcement-dismissed</code>).
         </li>
       </ul>
       <p>You can remove any of these by clearing this site&apos;s data in your browser.</p>

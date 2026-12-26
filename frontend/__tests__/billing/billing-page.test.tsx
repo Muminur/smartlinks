@@ -2,8 +2,15 @@ import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import BillingPage from '@/app/dashboard/billing/page';
 import api, { navigation } from '@/lib/axios';
-import type { Payment } from '@/lib/api/billing';
-import { checkout, makePayment, makeSubscription, ok, renderWithClient } from './fixtures';
+import type { Payment, Subscription } from '@/lib/api/billing';
+import {
+  checkout,
+  makeEndedSubscription,
+  makePayment,
+  makeSubscription,
+  ok,
+  renderWithClient,
+} from './fixtures';
 
 const mockReplace = jest.fn();
 const mockRouter = { replace: mockReplace, push: jest.fn() };
@@ -14,6 +21,7 @@ jest.mock('next/navigation', () => ({
 }));
 
 let payments: Payment[];
+let subscription: Subscription;
 let post: jest.SpyInstance;
 let assign: jest.SpyInstance;
 
@@ -21,10 +29,11 @@ beforeEach(() => {
   mockParams = new URLSearchParams();
   mockReplace.mockClear();
   payments = [];
+  subscription = makeSubscription('free');
   assign = jest.spyOn(navigation, 'assign').mockImplementation(() => {});
   post = jest.spyOn(api, 'post');
   jest.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === '/subscriptions/current') return ok({ subscription: makeSubscription('free') });
+    if (url === '/subscriptions/current') return ok({ subscription });
     if (url === '/payments/history') {
       return ok({ payments, pagination: { page: 1, limit: 20, total: payments.length, pages: 1 } });
     }
@@ -111,6 +120,18 @@ describe('returning from the checkout', () => {
     expect(await screen.findByText('Checkout cancelled')).toBeInTheDocument();
     expect(post).not.toHaveBeenCalled();
     expect(mockReplace).toHaveBeenCalledWith('/dashboard/billing', { scroll: false });
+  });
+});
+
+describe('current plan', () => {
+  it('says that a paid plan has ended and which plan applies now', async () => {
+    subscription = makeEndedSubscription();
+    renderWithClient(<BillingPage />);
+
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'Your Pro plan ended on December 10, 2026. You are on the Free plan now.'
+    );
+    expect(screen.queryByText('Inactive')).not.toBeInTheDocument();
   });
 });
 

@@ -7,6 +7,8 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Clock, Activity, Globe2, Building2 } from 'lucide-react';
 import { CHART_COLORS } from '@/lib/constants';
 import { fillDistributions, getPerformance } from '@/lib/api/analytics';
+import { historyLabel } from '@/lib/analytics-retention';
+import { usePlanHistory } from '@/hooks/usePlanHistory';
 import { errorWithWait } from '@/lib/utils/format-wait';
 import type { DateRange } from '@/types/analytics';
 
@@ -67,6 +69,7 @@ function DistributionChart({
 
 export default function PerformanceMetrics({ linkId, dateRange }: PerformanceMetricsProps) {
   const isAllLinks = linkId === 'all';
+  const history = usePlanHistory();
   const { data, isLoading, error } = useQuery({
     queryKey: ['analytics-performance', linkId, isAllLinks ? dateRange : null],
     queryFn: () => getPerformance(linkId, dateRange),
@@ -101,7 +104,12 @@ export default function PerformanceMetrics({ linkId, dateRange }: PerformanceMet
 
   return (
     <div className="space-y-6">
-      <p className="text-sm text-muted-foreground">{isAllLinks ? 'All your links, in the selected period.' : 'All-time figures for this link.'}</p>
+      <p className="text-sm text-muted-foreground">
+        {isAllLinks
+          ? 'All your links, in the selected period.'
+          : // In "last 30 days" the article reads well; in "within your analytics history" it does not
+            `Figures for this link ${history ? `over the ${historyLabel(history)}` : historyLabel(history)}, not the selected period.`}
+      </p>
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
         {cards.map(({ title, value, icon: Icon }) => (
           <Card key={title}>

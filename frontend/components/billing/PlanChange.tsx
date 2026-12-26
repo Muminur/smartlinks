@@ -48,8 +48,8 @@ export function PlanChange({
   const isDowngrade = TIER_ORDER.indexOf(targetPlan.tier) < TIER_ORDER.indexOf(currentPlan);
   const endDate = formatBillingDate(currentSubscription.endDate);
 
-  const currentFeatures = planDetails ? listFeatures(planDetails.features) : [];
-  const changes = listFeatures(targetPlan.features).flatMap(({ key, label, value }) => {
+  const currentFeatures = planDetails ? listFeatures(planDetails) : [];
+  const changes = listFeatures(targetPlan).flatMap(({ key, label, value }) => {
     const before = currentFeatures.find((feature) => feature.key === key)?.value;
     return before && before !== value ? [{ key, label, before, after: value }] : [];
   });

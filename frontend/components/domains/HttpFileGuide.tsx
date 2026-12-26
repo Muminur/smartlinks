@@ -14,7 +14,8 @@ async function copy(text: string, label: string) {
   }
 }
 
-function CopyRow({ label, value }: { label: string; value: string }) {
+/** A value to copy exactly, with a button that does it */
+export function CopyRow({ label, value }: { label: string; value: string }) {
   return (
     <div className="space-y-1">
       <p className="text-sm font-medium">{label}</p>
@@ -37,12 +38,33 @@ function CopyRow({ label, value }: { label: string; value: string }) {
 }
 
 /**
+ * The DNS records that send a domain's traffic to this service. A domain that is
+ * verified through its own website needs them afterwards, to serve short links.
+ */
+export function RoutingRecords({ domain }: { domain: Domain }) {
+  const routing = domain.dnsRecords.filter((record) => record.type !== 'TXT');
+  if (routing.length === 0) return null;
+
+  return (
+    <div className="space-y-2">
+      <p className="text-sm font-medium">
+        After verification, send the domain&apos;s traffic here with these DNS records:
+      </p>
+      {routing.map((record) => (
+        <p key={`${record.type}-${record.name}`} className="break-all font-mono text-xs">
+          {record.type} {record.name} {record.value}
+        </p>
+      ))}
+    </div>
+  );
+}
+
+/**
  * Instructions for HTTP file verification. Path and content mirror
  * `verifyHTTPFile` in backend/src/services/domain.service.ts.
  */
 export function HttpFileGuide({ domain }: { domain: Domain }) {
   const path = '/.well-known/domain-verification.txt';
-  const routing = domain.dnsRecords.filter((record) => record.type !== 'TXT');
 
   return (
     <div className="space-y-4">
@@ -61,18 +83,7 @@ export function HttpFileGuide({ domain }: { domain: Domain }) {
         </li>
         <li>The server must be reachable from the public internet and reply within 5 seconds.</li>
       </ul>
-      {routing.length > 0 && (
-        <div className="space-y-2">
-          <p className="text-sm font-medium">
-            After verification, send the domain&apos;s traffic here with these DNS records:
-          </p>
-          {routing.map((record) => (
-            <p key={`${record.type}-${record.name}`} className="break-all font-mono text-xs">
-              {record.type} {record.name} {record.value}
-            </p>
-          ))}
-        </div>
-      )}
+      <RoutingRecords domain={domain} />
     </div>
   );
 }

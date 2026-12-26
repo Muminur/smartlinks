@@ -1,398 +1,590 @@
 'use client';
 
-import { useId, useState } from 'react';
+import { useId, useState, type ReactNode } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/Button';
-import { EmptyState } from '@/components/ui/EmptyState';
 import { Input } from '@/components/ui/Input';
-import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
 import { TableCell, TableRow } from '@/components/ui/table';
-import { getConfig, updateConfig } from '@/lib/api/admin';
-import {
-  BOOLEAN_VALUES,
-  CONFIG_CATEGORIES,
-  CONFIG_KEY_PATTERN,
-  CONFIG_VALUE_TYPES,
-  MAX_NOTE_LENGTH,
-  type ConfigUpdate,
-  type ConfigValueType,
-  type SystemConfigEntry,
-} from '@/types/admin';
+import { deleteConfig, getConfig, updateConfig } from '@/lib/api/admin';
+import type { ApiError } from '@/lib/axios';
+import { useSiteSettingsStore } from '@/stores/site-settings-store';
+import type { SettingEntry } from '@/types/admin';
 import { ConfirmDialog } from './ConfirmDialog';
 import { DataTable, QueryView } from './ListView';
+import { ActionError, type DescribeError } from './feedback';
 import { formatDateTime, humanize, isSecretName, toSafeJson } from './format';
-import { useAdminMutation, useAdminQuery, useListParams } from './hooks';
+import { ADMIN_KEY, useAdminMutation, useAdminQuery } from './hooks';
 import { MissingPermissions, usePermissions } from './permissions';
-import {
-  Section,
-  SelectField,
-  TextAreaField,
-  Truncated,
-  textareaClass,
-} from './ui';
+import { Section, Truncated, textareaClass } from './ui';
 
-/** Nothing in the backend reads these values; change this once something does */
-const NOT_APPLIED =
-  'Settings are stored and recorded in the audit log, but the server does not use them yet, so a change has no effect on the platform.';
+/** Longest announcement the server stores */
+const MAX_ANNOUNCEMENT_LENGTH = 500;
+/** Most webhooks the server lets one account have */
+const MAX_WEBHOOKS_PER_USER = 100;
 
-const FILTERS = { category: CONFIG_CATEGORIES };
+/** The settings the server applies, in the order they are shown */
+const SETTING_LABELS: Record<string, string> = {
+  maintenance_mode: 'Maintenance mode',
+  registration_enabled: 'Registration',
+  announcement: 'Announcement',
+  max_webhooks_per_user: 'Webhooks per account',
+};
+const SETTING_ORDER = Object.keys(SETTING_LABELS);
 
-const TYPE_LABELS: Record<ConfigValueType, string> = {
-  string: 'Text',
-  number: 'Number',
-  boolean: 'Yes or no',
-  json: 'JSON object or list',
+const labelOf = (entry: SettingEntry): string =>
+  SETTING_LABELS[entry.key] ?? humanize(entry.key);
+
+const byOrder = (a: SettingEntry, b: SettingEntry): number => {
+  const position = (entry: SettingEntry) => {
+    const index = SETTING_ORDER.indexOf(entry.key);
+    return index === -1 ? SETTING_ORDER.length : index;
+  };
+  return position(a) - position(b) || a.key.localeCompare(b.key);
+};
+
+/** A setting's value in words */
+const describeValue = (value: unknown): string => {
+  if (typeof value === 'boolean') return value ? 'on' : 'off';
+  if (value === '' || value === null || value === undefined) return 'none';
+  return typeof value === 'object' ? toSafeJson(value) : String(value);
 };
 
 const HIDDEN_VALUE = 'Hidden: the name suggests a credential';
 
-const displayValue = (entry: SystemConfigEntry): string => {
+/** What a row the server ignores holds; never something that looks like a credential */
+const storedValue = (entry: SettingEntry): string => {
   if (isSecretName(entry.key)) return HIDDEN_VALUE;
-  return typeof entry.value === 'string'
-    ? entry.value
-    : toSafeJson(entry.value);
+  return typeof entry.value === 'string' ? entry.value : toSafeJson(entry.value);
 };
 
-/** The text to start editing with; values that are hidden start empty */
-const toDraft = (entry: SystemConfigEntry): string => {
-  const { key, value } = entry;
-  if (isSecretName(key)) return '';
-  return typeof value === 'string' ? value : JSON.stringify(value, null, 2);
-};
+/** The API's message says what is wrong with the value, or that the key is unknown */
+const describeSettingError: DescribeError = error =>
+  error.code === 'INVALID_SETTING_VALUE' || error.code === 'UNKNOWN_SETTING'
+    ? { title: 'The setting was not changed', text: error.message }
+    : null;
 
-type Parsed = { ok: true; value: unknown } | { ok: false; message: string };
-
-/** Same rules as the backend's getConfigValueError, for immediate feedback */
-export function parseConfigValue(draft: string, type: ConfigValueType): Parsed {
-  switch (type) {
-    case 'string':
-      return { ok: true, value: draft };
-    case 'boolean':
-      return draft === 'true' || draft === 'false'
-        ? { ok: true, value: draft === 'true' }
-        : { ok: false, message: 'Choose a value.' };
-    case 'number': {
-      const value = Number(draft);
-      return draft.trim() !== '' && Number.isFinite(value)
-        ? { ok: true, value }
-        : { ok: false, message: 'Enter a number.' };
-    }
-    case 'json':
-      try {
-        const value: unknown = JSON.parse(draft);
-        return value !== null && typeof value === 'object'
-          ? { ok: true, value }
-          : { ok: false, message: 'Enter a JSON object or list.' };
-      } catch {
-        return { ok: false, message: 'This is not valid JSON.' };
+const describeResetError: DescribeError = error =>
+  error.code === 'CONFIG_NOT_FOUND'
+    ? {
+        title: 'Nothing to reset',
+        text: 'This setting is at its default already.',
       }
+    : null;
+
+/** Everyone sees these three: the page's own copy must not wait for its next reading */
+const PUBLIC_SETTINGS = ['maintenance_mode', 'registration_enabled', 'announcement'];
+
+const noteChange = (key: string) => {
+  if (PUBLIC_SETTINGS.includes(key)) {
+    useSiteSettingsStore.getState().requestRefresh();
   }
+};
+
+/**
+ * Puts the server's answer into the list at once, so that a control shows the
+ * new value without waiting for the list to be read again.
+ */
+function useShowEntry() {
+  const queryClient = useQueryClient();
+  return (key: string, entry: SettingEntry | null) =>
+    queryClient.setQueryData<SettingEntry[]>([ADMIN_KEY, 'config'], list =>
+      list?.flatMap(existing =>
+        existing.key === key ? (entry ? [entry] : []) : [existing]
+      )
+    );
 }
 
-function ValueField({
-  type,
-  draft,
-  onChange,
+function useSaveSetting(entry: SettingEntry) {
+  const showEntry = useShowEntry();
+  return useAdminMutation({
+    mutationFn: (value: unknown) => updateConfig(entry.key, value),
+    affects: ['config', 'audit-logs'],
+    success: saved => {
+      showEntry(entry.key, saved);
+      noteChange(entry.key);
+      const label = labelOf(entry);
+      return typeof saved.value === 'boolean'
+        ? `${label} is ${saved.value ? 'on' : 'off'}`
+        : `${label} has been saved`;
+    },
+  });
+}
+
+/** The parts every setting has around its control */
+function SettingFrame({
+  entry,
+  labelId,
+  descriptionId,
   error,
+  onReset,
+  children,
 }: {
-  type: ConfigValueType;
-  draft: string;
-  onChange: (draft: string) => void;
-  error?: string;
+  entry: SettingEntry;
+  labelId: string;
+  descriptionId: string;
+  error: ApiError | null;
+  /** Absent when nothing is stored or the admin may not change settings */
+  onReset?: () => void;
+  children: ReactNode;
 }) {
-  const id = useId();
-  if (type === 'boolean') {
-    return (
-      <SelectField
-        label="New value"
-        anyLabel="Choose a value"
-        options={BOOLEAN_VALUES}
-        optionLabel={value => (value === 'true' ? 'Yes (true)' : 'No (false)')}
-        value={draft === 'true' || draft === 'false' ? draft : ''}
-        onChange={onChange}
-      />
-    );
-  }
-  const showError = draft !== '' && error !== undefined;
+  const label = labelOf(entry);
   return (
-    <div className="space-y-1.5">
-      <Label htmlFor={id}>New value</Label>
-      {type === 'number' ? (
-        <Input
-          id={id}
-          inputMode="decimal"
-          value={draft}
-          autoComplete="off"
-          aria-invalid={showError}
-          aria-describedby={`${id}-error`}
-          onChange={event => onChange(event.target.value)}
-        />
-      ) : (
-        <textarea
-          id={id}
-          rows={type === 'json' ? 8 : 3}
-          value={draft}
-          maxLength={10000}
-          spellCheck={false}
-          aria-invalid={showError}
-          aria-describedby={`${id}-error`}
-          onChange={event => onChange(event.target.value)}
-          className={`${textareaClass} ${type === 'json' ? 'font-mono' : ''}`}
-        />
+    <div
+      role="group"
+      aria-labelledby={labelId}
+      className="space-y-3 rounded-md border border-border p-4"
+    >
+      <div className="space-y-1">
+        <p className="flex flex-wrap items-baseline gap-x-2">
+          <span id={labelId} className="font-medium">
+            {label}
+          </span>
+          <code className="break-all font-mono text-xs text-muted-foreground">
+            {entry.key}
+          </code>
+        </p>
+        {entry.description && (
+          <p id={descriptionId} className="text-sm text-muted-foreground">
+            {entry.description}
+          </p>
+        )}
+      </div>
+
+      {children}
+
+      {entry.storedValueIgnored && (
+        <p className="text-sm text-amber-800 dark:text-amber-200">
+          The stored value of this setting cannot be used, so the default
+          applies. Save a value or reset the setting to remove it.
+        </p>
       )}
-      <p id={`${id}-error`} className="text-xs text-red-600 dark:text-red-400">
-        {showError && error}
-      </p>
+      <ActionError error={error} describe={describeSettingError} />
+
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs text-muted-foreground">
+        <p>
+          <span>Default: {describeValue(entry.defaultValue)}</span>
+          {entry.updatedAt && (
+            <span> · Last changed {formatDateTime(entry.updatedAt)}</span>
+          )}
+        </p>
+        {onReset && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onReset}
+            aria-label={`Reset ${label} to its default`}
+          >
+            Reset to default
+          </Button>
+        )}
+      </div>
     </div>
   );
 }
 
-/** Changes `entry`, or adds a setting when there is none */
-function ConfigDialog({
+interface SettingProps {
+  entry: SettingEntry;
+  canUpdate: boolean;
+  onReset?: () => void;
+}
+
+function SwitchSetting({ entry, canUpdate, onReset }: SettingProps) {
+  const id = useId();
+  const save = useSaveSetting(entry);
+  const [confirming, setConfirming] = useState(false);
+  const isOn = entry.value === true;
+  const label = labelOf(entry);
+
+  const change = (value: boolean) => {
+    // Switching maintenance on locks everyone else out: ask first
+    if (entry.key === 'maintenance_mode' && value) setConfirming(true);
+    else save.mutate(value);
+  };
+
+  return (
+    <SettingFrame
+      entry={entry}
+      labelId={`${id}-label`}
+      descriptionId={`${id}-description`}
+      error={confirming ? null : save.error}
+      onReset={onReset}
+    >
+      <div className="flex items-center gap-3">
+        <Switch
+          checked={isOn}
+          onCheckedChange={change}
+          disabled={!canUpdate || save.isPending}
+          aria-labelledby={`${id}-label`}
+          aria-describedby={entry.description ? `${id}-description` : undefined}
+        />
+        <span className="text-sm" aria-hidden="true">
+          {isOn ? 'On' : 'Off'}
+        </span>
+      </div>
+      {confirming && (
+        <ConfirmDialog
+          title="Switch maintenance mode on?"
+          description={
+            <>
+              <p>
+                Everyone outside the admin console sees a maintenance page and
+                cannot use their dashboard, create links or register until you
+                switch it off. Short links keep redirecting.
+              </p>
+              <p>
+                The admin console keeps working and administrators can still
+                sign in, so you can switch maintenance mode off here. Refunds
+                are not possible while it is on.
+              </p>
+            </>
+          }
+          confirmLabel={`Switch ${label.toLowerCase()} on`}
+          isPending={save.isPending}
+          error={save.error}
+          describeError={describeSettingError}
+          onConfirm={() =>
+            save.mutate(true, { onSuccess: () => setConfirming(false) })
+          }
+          onClose={() => {
+            setConfirming(false);
+            save.reset();
+          }}
+        />
+      )}
+    </SettingFrame>
+  );
+}
+
+function TextSetting({ entry, canUpdate, onReset }: SettingProps) {
+  const id = useId();
+  const save = useSaveSetting(entry);
+  const stored = typeof entry.value === 'string' ? entry.value : '';
+  // What is being typed; null while the field shows the value in force
+  const [draft, setDraft] = useState<string | null>(null);
+  const text = draft ?? stored;
+  const label = labelOf(entry);
+
+  return (
+    <SettingFrame
+      entry={entry}
+      labelId={`${id}-label`}
+      descriptionId={`${id}-description`}
+      error={save.error}
+      onReset={onReset}
+    >
+      <div className="space-y-1.5">
+        <textarea
+          rows={3}
+          value={text}
+          maxLength={MAX_ANNOUNCEMENT_LENGTH}
+          readOnly={!canUpdate}
+          disabled={save.isPending}
+          aria-labelledby={`${id}-label`}
+          aria-describedby={`${id}-description ${id}-count`}
+          onChange={event => setDraft(event.target.value)}
+          className={textareaClass}
+        />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p id={`${id}-count`} className="text-xs text-muted-foreground">
+            {text.length}/{MAX_ANNOUNCEMENT_LENGTH} characters
+          </p>
+          {canUpdate && (
+            <Button
+              type="button"
+              size="sm"
+              disabled={text.trim() === stored}
+              isLoading={save.isPending}
+              aria-label={`Save ${label.toLowerCase()}`}
+              onClick={() =>
+                save.mutate(text.trim(), { onSuccess: () => setDraft(null) })
+              }
+            >
+              Save
+            </Button>
+          )}
+        </div>
+      </div>
+    </SettingFrame>
+  );
+}
+
+/** A whole number from 0 to the most the server accepts, otherwise null */
+const parseCount = (text: string): number | null => {
+  const count = Number(text);
+  return /^\d+$/.test(text.trim()) && count <= MAX_WEBHOOKS_PER_USER
+    ? count
+    : null;
+};
+
+function NumberSetting({ entry, canUpdate, onReset }: SettingProps) {
+  const id = useId();
+  const save = useSaveSetting(entry);
+  const stored = typeof entry.value === 'number' ? entry.value : 0;
+  const [draft, setDraft] = useState<string | null>(null);
+  const text = draft ?? String(stored);
+  const count = parseCount(text);
+  const label = labelOf(entry);
+
+  return (
+    <SettingFrame
+      entry={entry}
+      labelId={`${id}-label`}
+      descriptionId={`${id}-description`}
+      error={save.error}
+      onReset={onReset}
+    >
+      <div className="space-y-1.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            type="number"
+            inputMode="numeric"
+            min={0}
+            max={MAX_WEBHOOKS_PER_USER}
+            step={1}
+            value={text}
+            readOnly={!canUpdate}
+            disabled={save.isPending}
+            autoComplete="off"
+            aria-labelledby={`${id}-label`}
+            aria-describedby={`${id}-description ${id}-error`}
+            aria-invalid={count === null}
+            onChange={event => setDraft(event.target.value)}
+            className="w-28"
+          />
+          {canUpdate && (
+            <Button
+              type="button"
+              size="sm"
+              disabled={count === null || count === stored}
+              isLoading={save.isPending}
+              aria-label={`Save ${label.toLowerCase()}`}
+              onClick={() =>
+                count !== null &&
+                save.mutate(count, { onSuccess: () => setDraft(null) })
+              }
+            >
+              Save
+            </Button>
+          )}
+        </div>
+        <p id={`${id}-error`} className="text-xs text-red-600 dark:text-red-400">
+          {count === null &&
+            `Enter a whole number from 0 to ${MAX_WEBHOOKS_PER_USER}.`}
+        </p>
+      </div>
+    </SettingFrame>
+  );
+}
+
+const CONTROLS: Partial<
+  Record<SettingEntry['type'], (props: SettingProps) => ReactNode>
+> = {
+  boolean: SwitchSetting,
+  string: TextSetting,
+  number: NumberSetting,
+};
+
+/** Puts a setting back to its default by removing what is stored for it */
+function ResetDialog({
   entry,
   onClose,
 }: {
-  entry?: SystemConfigEntry;
+  entry: SettingEntry;
   onClose: () => void;
 }) {
-  const keyId = useId();
-  const [key, setKey] = useState(entry?.key ?? '');
-  const [type, setType] = useState<ConfigValueType>(entry?.type ?? 'string');
-  const [draft, setDraft] = useState(entry ? toDraft(entry) : '');
-  const [description, setDescription] = useState(entry?.description ?? '');
-  const [category, setCategory] = useState(entry?.category ?? 'general');
-
-  const parsed = parseConfigValue(draft, type);
-  const keyValid = CONFIG_KEY_PATTERN.test(key);
-  // A hidden value starts out empty, and saving that by accident would erase it
-  const blankSecret = isSecretName(key) && draft === '';
-
-  const save = useAdminMutation({
-    mutationFn: async (update: ConfigUpdate) => {
-      // The API overwrites an existing key, and the list may be filtered
-      if (
-        !entry &&
-        (await getConfig()).some(existing => existing.key === key)
-      ) {
-        throw {
-          status: 409,
-          message: `A setting named ${key} already exists. Edit it instead.`,
-        };
-      }
-      await updateConfig(key, update);
-    },
+  const label = labelOf(entry);
+  const showEntry = useShowEntry();
+  const reset = useAdminMutation({
+    mutationFn: () => deleteConfig(entry.key),
     affects: ['config', 'audit-logs'],
-    success: () =>
-      entry ? `${key} has been changed` : `${key} has been added`,
+    success: atDefault => {
+      showEntry(entry.key, atDefault);
+      noteChange(entry.key);
+      return `${label} is back at its default`;
+    },
   });
 
   return (
     <ConfirmDialog
-      title={entry ? 'Change this setting?' : 'Add a setting'}
+      title={`Reset ${label} to its default?`}
       description={
-        entry ? (
-          <>
-            <p>
-              This replaces the stored value of{' '}
-              <strong className="break-all">{entry.key}</strong>. {NOT_APPLIED}{' '}
-              The old and new values are kept in the audit log.
-            </p>
-            <p>Current value:</p>
-            <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-words rounded bg-muted p-2 text-xs">
-              {displayValue(entry)}
-            </pre>
-          </>
-        ) : (
-          <p>
-            {NOT_APPLIED} Its name and type cannot be changed later, and
-            settings cannot be deleted. Do not store passwords or API keys here:
-            every admin who can read settings can see them.
-          </p>
-        )
+        <p>
+          The stored value is removed and the default applies:{' '}
+          {describeValue(entry.defaultValue)}. This takes effect at once and is
+          recorded in the audit log.
+        </p>
       }
-      confirmLabel={entry ? 'Change setting' : 'Add setting'}
+      confirmLabel="Reset to default"
       destructive={false}
-      canConfirm={keyValid && parsed.ok && !blankSecret}
-      isPending={save.isPending}
-      error={save.error}
-      onConfirm={() => {
-        if (!parsed.ok) return;
-        save.mutate(
-          {
-            value: parsed.value,
-            type,
-            description: description.trim(),
-            category,
-          },
-          { onSuccess: onClose }
-        );
-      }}
+      isPending={reset.isPending}
+      error={reset.error}
+      describeError={describeResetError}
+      onConfirm={() => reset.mutate(undefined, { onSuccess: onClose })}
       onClose={onClose}
-    >
-      {!entry && (
-        <>
-          <div className="space-y-1.5">
-            <Label htmlFor={keyId}>Name</Label>
-            <Input
-              id={keyId}
-              value={key}
-              maxLength={100}
-              autoComplete="off"
-              autoCapitalize="none"
-              spellCheck={false}
-              aria-describedby={`${keyId}-hint`}
-              onChange={event => setKey(event.target.value)}
-            />
-            <p id={`${keyId}-hint`} className="text-xs text-muted-foreground">
-              Lowercase letters, numbers, dots, dashes and underscores, starting
-              with a letter.
-            </p>
-          </div>
-          <SelectField
-            label="Type"
-            options={CONFIG_VALUE_TYPES}
-            optionLabel={value => TYPE_LABELS[value]}
-            value={type}
-            onChange={value => {
-              if (!value) return;
-              setType(value);
-              setDraft('');
-            }}
-          />
-        </>
-      )}
-      <ValueField
-        type={type}
-        draft={draft}
-        onChange={setDraft}
-        error={parsed.ok ? undefined : parsed.message}
-      />
-      <SelectField
-        label="Category"
-        options={CONFIG_CATEGORIES}
-        value={category}
-        onChange={value => value && setCategory(value)}
-      />
-      <TextAreaField
-        label="Description"
-        value={description}
-        onChange={setDescription}
-        maxLength={MAX_NOTE_LENGTH}
-        rows={2}
-      />
-    </ConfirmDialog>
+    />
+  );
+}
+
+/** Removes a row that the server does not read */
+function DeleteDialog({
+  entry,
+  onClose,
+}: {
+  entry: SettingEntry;
+  onClose: () => void;
+}) {
+  const remove = useAdminMutation({
+    mutationFn: () => deleteConfig(entry.key),
+    affects: ['config', 'audit-logs'],
+    success: () => `${entry.key} has been deleted`,
+  });
+
+  return (
+    <ConfirmDialog
+      title="Delete this stored value?"
+      description={
+        <p>
+          The server does not read{' '}
+          <strong className="break-all">{entry.key}</strong>, so deleting it
+          changes nothing about how the service behaves. It cannot be brought
+          back here; the audit log keeps the value it had.
+        </p>
+      }
+      confirmLabel="Delete stored value"
+      isPending={remove.isPending}
+      error={remove.error}
+      onConfirm={() => remove.mutate(undefined, { onSuccess: onClose })}
+      onClose={onClose}
+    />
+  );
+}
+
+/** The rows an earlier version stored, which have no effect */
+function IgnoredValues({
+  entries,
+  canUpdate,
+  onDelete,
+}: {
+  entries: SettingEntry[];
+  canUpdate: boolean;
+  onDelete: (entry: SettingEntry) => void;
+}) {
+  const id = useId();
+  return (
+    <section aria-labelledby={id} className="space-y-3">
+      <h4 id={id} className="font-medium">
+        Stored values the server ignores
+      </h4>
+      <p className="text-sm text-muted-foreground">
+        These were stored by an earlier version of the admin console. The server
+        reads none of them, so they have no effect, whatever their names say.
+        {canUpdate && ' You can delete them.'}
+      </p>
+      <DataTable
+        caption="Stored values the server ignores"
+        columns={['Name', 'Value', 'Last change', canUpdate && 'Actions']}
+      >
+        {entries.map(entry => (
+          <TableRow key={entry.key}>
+            <TableCell>
+              <span className="break-all font-mono text-xs">{entry.key}</span>
+              {entry.description && (
+                <Truncated
+                  text={entry.description}
+                  className="text-xs text-muted-foreground"
+                />
+              )}
+            </TableCell>
+            <TableCell>
+              <Truncated text={storedValue(entry)} className="font-mono text-xs" />
+            </TableCell>
+            <TableCell className="whitespace-nowrap">
+              {formatDateTime(entry.updatedAt)}
+            </TableCell>
+            {canUpdate && (
+              <TableCell>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="text-red-600 dark:text-red-400"
+                  onClick={() => onDelete(entry)}
+                  aria-label={`Delete ${entry.key}`}
+                >
+                  Delete
+                </Button>
+              </TableCell>
+            )}
+          </TableRow>
+        ))}
+      </DataTable>
+    </section>
   );
 }
 
 export function ConfigSection() {
-  const { filters, setFilters } = useListParams(FILTERS);
-  const { category } = filters;
   const canUpdate = usePermissions().can('config:update');
-  const [editing, setEditing] = useState<SystemConfigEntry | 'new' | null>(
-    null
-  );
-  const query = useAdminQuery(
-    ['config', category],
-    signal => getConfig(category, signal),
-    { keepPrevious: true }
-  );
+  const [resetting, setResetting] = useState<SettingEntry | null>(null);
+  const [deleting, setDeleting] = useState<SettingEntry | null>(null);
+  const query = useAdminQuery(['config'], signal => getConfig(signal));
 
   return (
     <Section title="System settings">
-      <p
-        role="note"
-        className="mb-4 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200"
-      >
-        {NOT_APPLIED}
-      </p>
       <QueryView query={query}>
-        {configs => (
-          <div className="space-y-4" aria-busy={query.isPlaceholderData}>
-            <div className="flex flex-wrap items-end justify-between gap-4">
-              <div className="w-56">
-                <SelectField
-                  label="Category"
-                  anyLabel="All categories"
-                  options={CONFIG_CATEGORIES}
-                  value={category}
-                  onChange={value => setFilters({ category: value })}
+        {configs => {
+          const applied = configs.filter(entry => entry.applied).sort(byOrder);
+          const ignored = configs.filter(entry => !entry.applied);
+          return (
+            <div className="space-y-6">
+              <div className="space-y-2">
+                <p className="text-sm text-muted-foreground">
+                  A change takes effect at once on the server that handles it
+                  and within 10 seconds on any other. Every change is recorded
+                  in the audit log.
+                </p>
+                <MissingPermissions
+                  actions={[['config:update', 'change settings']]}
                 />
               </div>
-              {canUpdate && (
-                <Button variant="outline" onClick={() => setEditing('new')}>
-                  Add setting
-                </Button>
+              <div className="space-y-4">
+                {applied.map(entry => {
+                  const Control = CONTROLS[entry.type];
+                  // Something is stored: the value in force, or one that cannot be used
+                  const hasStored =
+                    entry.isDefault === false || entry.storedValueIgnored === true;
+                  return (
+                    Control && (
+                      <Control
+                        key={entry.key}
+                        entry={entry}
+                        canUpdate={canUpdate}
+                        onReset={
+                          canUpdate && hasStored
+                            ? () => setResetting(entry)
+                            : undefined
+                        }
+                      />
+                    )
+                  );
+                })}
+              </div>
+              {ignored.length > 0 && (
+                <IgnoredValues
+                  entries={ignored}
+                  canUpdate={canUpdate}
+                  onDelete={setDeleting}
+                />
               )}
             </div>
-            <MissingPermissions
-              actions={[['config:update', 'change settings']]}
-            />
-            {configs.length === 0 ? (
-              <EmptyState
-                title="No settings found"
-                description={
-                  category
-                    ? 'There are no settings in this category.'
-                    : 'Nothing is configured yet.'
-                }
-              />
-            ) : (
-              <DataTable
-                caption="System settings"
-                columns={[
-                  'Name',
-                  'Value',
-                  'Category',
-                  'Last change',
-                  canUpdate && 'Actions',
-                ]}
-              >
-                {configs.map(entry => (
-                  <TableRow key={entry.key}>
-                    <TableCell>
-                      <span className="break-all font-mono text-xs">
-                        {entry.key}
-                      </span>
-                      {entry.description && (
-                        <Truncated
-                          text={entry.description}
-                          className="text-xs text-muted-foreground"
-                        />
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <Truncated
-                        text={displayValue(entry)}
-                        className="font-mono text-xs"
-                      />
-                    </TableCell>
-                    <TableCell>{humanize(entry.category)}</TableCell>
-                    <TableCell className="whitespace-nowrap">
-                      {formatDateTime(entry.updatedAt)}
-                    </TableCell>
-                    {canUpdate && (
-                      <TableCell>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => setEditing(entry)}
-                          aria-label={`Change ${entry.key}`}
-                        >
-                          Change
-                        </Button>
-                      </TableCell>
-                    )}
-                  </TableRow>
-                ))}
-              </DataTable>
-            )}
-          </div>
-        )}
+          );
+        }}
       </QueryView>
-      {editing && (
-        <ConfigDialog
-          entry={editing === 'new' ? undefined : editing}
-          onClose={() => setEditing(null)}
-        />
+      {resetting && (
+        <ResetDialog entry={resetting} onClose={() => setResetting(null)} />
+      )}
+      {deleting && (
+        <DeleteDialog entry={deleting} onClose={() => setDeleting(null)} />
       )}
     </Section>
   );

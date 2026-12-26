@@ -6,14 +6,12 @@ import type {
   AdminPayment,
   AdminTicket,
   AdminTicketDetail,
-  AdminUser,
   AdminUserDetail,
+  AdminUserRow,
   AuditLogEntry,
   AuditLogListParams,
   BackupInfo,
   BulkBanResult,
-  ConfigCategory,
-  ConfigUpdate,
   DateRangeParams,
   LinkFlagReason,
   LinkListParams,
@@ -23,7 +21,7 @@ import type {
   RestoreResult,
   RevenueParams,
   RevenueStats,
-  SystemConfigEntry,
+  SettingEntry,
   SystemHealth,
   SystemStats,
   TicketListParams,
@@ -149,7 +147,7 @@ export async function refundPayment(
 // ==================== Users ====================
 
 export const getUsers = (params: UserListParams, signal?: AbortSignal) =>
-  get<Page<AdminUser>>('/users', params, signal);
+  get<Page<AdminUserRow>>('/users', params, signal);
 
 export const getUser = (id: string, signal?: AbortSignal) =>
   get<AdminUserDetail>(`/users/${segment(id)}`, {}, signal);
@@ -234,24 +232,37 @@ export const getAuditLogs = (
 
 // ==================== System configuration ====================
 
-export async function getConfig(
-  category: ConfigCategory | '' = '',
-  signal?: AbortSignal
-): Promise<SystemConfigEntry[]> {
-  const { configs } = await get<{ configs: SystemConfigEntry[] }>(
+/** The settings the server applies, then the stored rows it ignores */
+export async function getConfig(signal?: AbortSignal): Promise<SettingEntry[]> {
+  const { configs } = await get<{ configs: SettingEntry[] }>(
     '/config',
-    { category },
+    {},
     signal
   );
   return configs;
 }
 
-/** Sets a value; the API creates the key if it does not exist */
+/** Sets one of the settings the server applies; it takes effect at once */
 export async function updateConfig(
   key: string,
-  update: ConfigUpdate
-): Promise<void> {
-  await api.put(`/admin/config/${segment(key)}`, update);
+  value: unknown
+): Promise<SettingEntry> {
+  const response = await api.put<ApiResponse<{ config: SettingEntry }>>(
+    `/admin/config/${segment(key)}`,
+    { value }
+  );
+  return unwrap(response.data).config;
+}
+
+/**
+ * Removes what is stored under a key. A setting is back at its default, which
+ * is returned; a row the server ignored is gone, and null is returned.
+ */
+export async function deleteConfig(key: string): Promise<SettingEntry | null> {
+  const response = await api.delete<ApiResponse<{ config: SettingEntry | null }>>(
+    `/admin/config/${segment(key)}`
+  );
+  return unwrap(response.data).config;
 }
 
 // ==================== Backups ====================

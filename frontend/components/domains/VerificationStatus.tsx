@@ -13,6 +13,8 @@ import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import type { Domain } from '@/lib/api/domains';
 import { HttpFileGuide } from './HttpFileGuide';
+import { MetaTagGuide } from './MetaTagGuide';
+import { RequestRefusal } from '@/components/billing/PlanRefusalNotice';
 import { useVerifyDomain, useDomainStatus } from '@/hooks/useDomains';
 import {
   CheckCircle2,
@@ -42,11 +44,14 @@ export function VerificationStatus({
   const [lastChecked, setLastChecked] = React.useState<Date | null>(null);
   const [rateLimitWarning, setRateLimitWarning] = React.useState(false);
 
-  const isHttp = domain.verificationMethod === 'http';
-  const verifyMutation = useVerifyDomain(
-    // The server words every failure as a DNS one
-    isHttp ? 'The verification file could not be read. Check its URL and content.' : undefined
-  );
+  // Ownership is proven through the domain's own website, not through DNS
+  const siteGuide =
+    domain.verificationMethod === 'http' ? (
+      <HttpFileGuide domain={domain} />
+    ) : domain.verificationMethod === 'meta' ? (
+      <MetaTagGuide domain={domain} />
+    ) : null;
+  const verifyMutation = useVerifyDomain();
   const { data: statusData, refetch: refetchStatus } = useDomainStatus(domain._id);
 
   const handleVerify = async () => {
@@ -70,7 +75,7 @@ export function VerificationStatus({
       // Refresh status
       refetchStatus();
     } catch {
-      // useVerifyDomain has shown the message
+      // The reason is shown above the buttons
     } finally {
       setIsChecking(false);
     }
@@ -104,14 +109,12 @@ export function VerificationStatus({
         <DialogHeader>
           <DialogTitle className="text-2xl font-bold">Domain Verification</DialogTitle>
           <DialogDescription>
-            {isHttp ? 'Verify' : 'Check the status of your DNS records for'} {domain.domain}
+            {siteGuide ? 'Verify' : 'Check the status of your DNS records for'} {domain.domain}
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-6 py-4">
-          {isHttp ? (
-            <HttpFileGuide domain={domain} />
-          ) : (
+          {siteGuide ?? (
             <>
               {/* Overall Progress */}
               <div className="space-y-3">
@@ -245,8 +248,10 @@ export function VerificationStatus({
             </div>
           )}
 
+          <RequestRefusal error={verifyMutation.error} fallback="Failed to verify domain" />
+
           {/* Propagation Info */}
-          {!isHttp && (
+          {!siteGuide && (
             <div className="rounded-lg border border-purple-500/20 bg-purple-500/5 p-4">
               <h5 className="text-sm font-semibold mb-2">DNS Propagation Timeline</h5>
               <ul className="text-sm text-muted-foreground space-y-1 ml-4 list-disc">

@@ -2,6 +2,9 @@ import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
 import { API_URL, STORAGE_KEYS } from './constants';
 import { formatWait } from './utils/format-wait';
 import { useAuthStore } from '@/stores/auth-store';
+import { noteRetention } from './analytics-retention';
+import { MAINTENANCE_CODE } from './query-retry';
+import { useSiteSettingsStore } from '@/stores/site-settings-store';
 
 /**
  * API Response Interface
@@ -207,6 +210,9 @@ api.interceptors.response.use(
       console.log('[API Response]', response.status, response.config.url);
     }
 
+    // Analytics answers say how much history the plan includes
+    noteRetention(response);
+
     return response;
   },
   async (error: AxiosError<ApiResponse>) => {
@@ -273,6 +279,15 @@ api.interceptors.response.use(
       window.location.pathname !== '/auth/callback'
     ) {
       endSession('account_banned');
+    }
+
+    // The service is in maintenance: the session stays, and the page is told so
+    // that it shows one maintenance state instead of an error per request
+    if (
+      error.response?.status === 503 &&
+      error.response.data?.error?.code === MAINTENANCE_CODE
+    ) {
+      useSiteSettingsStore.getState().reportMaintenance();
     }
 
     // Handle 429 Too Many Requests

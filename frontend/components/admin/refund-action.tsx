@@ -29,6 +29,13 @@ const isUncertain = (error: ApiError | null): boolean =>
   (error.status === undefined || (error.status >= 500 && error.status !== 503));
 
 function describeRefundError(error: ApiError) {
+  // The refund route is not part of the admin API, which alone stays open
+  if (error.code === 'MAINTENANCE_MODE') {
+    return {
+      title: 'Refunds are closed during maintenance',
+      text: 'No money was moved. Switch maintenance mode off in the settings, then make the refund.',
+    };
+  }
   switch (error.status) {
     case 409:
       return {

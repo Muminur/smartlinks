@@ -5,7 +5,12 @@ import { PaymentForm } from '@/components/billing/PaymentForm';
 import { PlanSelector } from '@/components/billing/PlanSelector';
 import { UsageQuota } from '@/components/billing/UsageQuota';
 import api from '@/lib/axios';
-import { formatBillingDate, formatMoney, updatePaymentMethod } from '@/lib/api/billing';
+import {
+  formatBillingDate,
+  formatMoney,
+  listFeatures,
+  updatePaymentMethod,
+} from '@/lib/api/billing';
 import {
   expectNoCardInputs,
   makePlan,
@@ -19,6 +24,32 @@ beforeEach(stubResizeObserver);
 afterEach(() => jest.restoreAllMocks());
 
 describe('UsageQuota', () => {
+  it('shows the limits the API sends: -1 as unlimited, any other number as a limit', () => {
+    render(
+      <UsageQuota
+        usage={{
+          ...usage,
+          plan: 'enterprise',
+          links: { used: 7, limit: -1, percentage: 0 },
+          clicks: { used: 1234, limit: -1, percentage: 0 },
+          domains: { used: 2, limit: 5, percentage: 40 },
+        }}
+      />
+    );
+
+    expect(screen.getAllByText('Unlimited')).toHaveLength(2);
+    expect(screen.getByText('7 used')).toBeInTheDocument();
+    expect(screen.getByText('2 of 5')).toBeInTheDocument();
+    expect(screen.getAllByRole('progressbar')).toHaveLength(1);
+  });
+
+  it('names the meters after what is counted', () => {
+    render(<UsageQuota usage={usage} />);
+
+    expect(screen.getByText('Active links')).toBeInTheDocument();
+    expect(screen.getByText('Tracked clicks')).toBeInTheDocument();
+  });
+
   it('renders unlimited and zero limits without a percentage', () => {
     const { container } = render(<UsageQuota usage={usage} />);
     expect(screen.getByText('1,234 used')).toBeInTheDocument();
@@ -43,7 +74,63 @@ describe('UsageQuota', () => {
   });
 });
 
+describe('listFeatures', () => {
+  const describePlan = (plan: Parameters<typeof listFeatures>[0]) =>
+    listFeatures(plan).map(({ label, value }) => `${label}: ${value}`);
+
+  it('lists what the server enforces and leaves out features the product lacks', () => {
+    expect(describePlan(makePlan('pro'))).toEqual([
+      'Active links: 50',
+      'Tracked clicks per month: 1,000',
+      'Custom domains: Not included',
+      'Analytics history: 30 days',
+      'Custom slugs: Included',
+      'QR codes: Included',
+      'Password-protected links: Not included',
+      'Link expiry: Not included',
+      'Bulk operations: Not included',
+    ]);
+  });
+
+  it('shows -1 as unlimited and every other number as the API sent it, on any plan', () => {
+    const { features } = makePlan('enterprise');
+    const unlimited = { ...features, linksLimit: -1, clicksLimit: -1, customDomains: -1 };
+    const numbered = { ...features, linksLimit: 5000, clicksLimit: 250000, customDomains: 3 };
+
+    expect(describePlan(makePlan('enterprise', { features: unlimited })).slice(0, 3)).toEqual([
+      'Active links: Unlimited',
+      'Tracked clicks per month: Unlimited',
+      'Custom domains: Unlimited',
+    ]);
+    expect(describePlan(makePlan('enterprise', { features: numbered })).slice(0, 3)).toEqual([
+      'Active links: 5,000',
+      'Tracked clicks per month: 250,000',
+      'Custom domains: 3',
+    ]);
+  });
+
+  it('counts clicks over the year for a plan that is billed yearly', () => {
+    expect(describePlan(makePlan('pro', { billingCycle: 'yearly' }))[1]).toBe(
+      'Tracked clicks per year: 1,000'
+    );
+  });
+});
+
 describe('PlanSelector', () => {
+  it('names no feature that the product does not have', () => {
+    render(
+      <PlanSelector
+        plans={[makePlan('free'), makePlan('pro')]}
+        currentPlanTier="free"
+        onSelectPlan={jest.fn()}
+      />
+    );
+
+    const features = screen.getByRole('list', { name: 'Pro features' });
+    expect(features).toHaveTextContent('Active links: 50');
+    expect(features).not.toHaveTextContent(/team|api|advanced|white label|priority/i);
+  });
+
   it('selects a plan with the keyboard and disables the current one', async () => {
     const onSelectPlan = jest.fn();
     const pro = makePlan('pro');

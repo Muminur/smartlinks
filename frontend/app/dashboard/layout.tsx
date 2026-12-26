@@ -14,6 +14,7 @@ import { useCurrentUserSync } from '@/hooks/useCurrentUser';
 import { Header } from '@/components/layout/Header';
 import { GlobalSearch } from '@/components/layout/GlobalSearch';
 import { QuickActions } from '@/components/layout/QuickActions';
+import { AnnouncementBanner } from '@/components/sitewide/AnnouncementBanner';
 import { cn } from '@/lib/utils';
 
 export default function DashboardLayout({
@@ -81,6 +82,8 @@ export default function DashboardLayout({
           sidebarCollapsed ? 'lg:pl-[80px]' : 'lg:pl-[280px]'
         )}
       >
+        <AnnouncementBanner />
+
         {/* Header */}
         <Header
           menuOpen={menuOpen}

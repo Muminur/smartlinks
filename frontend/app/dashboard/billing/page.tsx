@@ -19,6 +19,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Button, buttonVariants } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
+import { EndedPlanNotice } from '@/components/billing/EndedPlanNotice';
 import { InvoiceDownload } from '@/components/billing/InvoiceDownload';
 import { useCheckoutRedirect } from '@/components/billing/PaymentForm';
 import {
@@ -322,53 +323,43 @@ function BillingContent() {
               <Skeleton className="h-4 w-36" />
             </div>
           ) : subscription ? (
-            <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-              <div>
-                <div className="flex items-center gap-3 mb-2">
-                  <h3 className="text-2xl font-bold text-foreground capitalize">
-                    {subscription.planDetails?.name || subscription.currentPlan} Plan
-                  </h3>
-                  <Badge
-                    className={cn(
-                      subscription.isActive
-                        ? 'bg-green-500'
-                        : 'bg-gray-500'
+            <div className="space-y-4">
+              <EndedPlanNotice subscription={subscription} />
+              <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+                <div>
+                  <div className="flex items-center gap-3 mb-2">
+                    <h3 className="text-2xl font-bold text-foreground capitalize">
+                      {subscription.planDetails?.name || subscription.currentPlan} Plan
+                    </h3>
+                    <Badge className="bg-green-500">Active</Badge>
+                  </div>
+                  <div className="space-y-1 text-sm text-muted-foreground">
+                    {subscription.planDetails && (
+                      <p className="font-medium text-foreground">
+                        {formatPlanPrice(subscription.planDetails)}
+                      </p>
                     )}
+                    {startDate && <p>Started: {startDate}</p>}
+                    {endDate && (
+                      <p>
+                        {subscription.autoRenew ? 'Renews' : 'Ends'}: {endDate}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <div className="flex gap-3">
+                  <Link
+                    href="/dashboard/subscription"
+                    className={buttonVariants({ variant: 'outline' })}
                   >
-                    {subscription.isActive ? 'Active' : 'Inactive'}
-                  </Badge>
-                </div>
-                <div className="space-y-1 text-sm text-muted-foreground">
-                  {subscription.planDetails && (
-                    <p className="font-medium text-foreground">
-                      {formatPlanPrice(subscription.planDetails)}
-                    </p>
-                  )}
-                  {startDate && <p>Started: {startDate}</p>}
-                  {endDate && (
-                    <p>
-                      {subscription.autoRenew
-                        ? 'Renews'
-                        : subscription.isActive
-                          ? 'Ends'
-                          : 'Ended'}
-                      : {endDate}
-                    </p>
-                  )}
-                </div>
-              </div>
-              <div className="flex gap-3">
-                <Link
-                  href="/dashboard/subscription"
-                  className={buttonVariants({ variant: 'outline' })}
-                >
-                  Manage Plan
-                </Link>
-                {subscription.currentPlan !== 'enterprise' && (
-                  <Link href="/dashboard/subscription?tab=plans" className={buttonVariants()}>
-                    Upgrade
+                    Manage Plan
                   </Link>
-                )}
+                  {subscription.currentPlan !== 'enterprise' && (
+                    <Link href="/dashboard/subscription?tab=plans" className={buttonVariants()}>
+                      Upgrade
+                    </Link>
+                  )}
+                </div>
               </div>
             </div>
           ) : (

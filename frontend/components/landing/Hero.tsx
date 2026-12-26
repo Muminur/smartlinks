@@ -1,11 +1,11 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useId, useState } from 'react';
 import Link from 'next/link';
-import Image from 'next/image';
 import { motion } from 'framer-motion';
 import { api } from '@/lib/axios';
-import { API_ENDPOINTS } from '@/lib/constants';
+import { API_ENDPOINTS, PLANS, formatPlanLimit } from '@/lib/constants';
+import { useIsRegistrationOpen } from '@/stores/site-settings-store';
 import { useReducedMotion } from '@/lib/accessibility';
 import {
   LinkIcon,
@@ -13,73 +13,26 @@ import {
   ClipboardDocumentCheckIcon,
   ArrowRightIcon,
 } from '@heroicons/react/24/outline';
+import { ShortLinkQRCode } from './ShortLinkQRCode';
 
 interface ShortenedLinkData {
   slug: string;
   originalUrl: string;
   shortUrl: string;
-  qrCode?: string;
-  metadata?: {
-    title?: string;
-    description?: string;
-    favicon?: string;
-  };
 }
 
-interface StatCounter {
-  value: number;
-  label: string;
-  suffix: string;
-}
+const freePlan = PLANS.FREE.features;
 
-const stats: StatCounter[] = [
-  { value: 2500000, label: 'Links Created', suffix: '+' },
-  { value: 150000000, label: 'Clicks Tracked', suffix: '+' },
-  { value: 50000, label: 'Happy Users', suffix: '+' },
+/** Shown under the form in place of figures about usage, which this page cannot know */
+const freePlanFacts = [
+  { value: formatPlanLimit(freePlan.maxLinks), label: 'Active links' },
+  { value: formatPlanLimit(freePlan.maxClicksPerMonth), label: 'Tracked clicks per month' },
+  { value: `${freePlan.analyticsHistoryDays} days`, label: 'Analytics history' },
 ];
-
-function AnimatedCounter({ value, suffix }: { value: number; suffix: string }) {
-  const [count, setCount] = useState(0);
-
-  useEffect(() => {
-    const duration = 2000;
-    const steps = 60;
-    const increment = value / steps;
-    let current = 0;
-
-    const timer = setInterval(() => {
-      current += increment;
-      if (current >= value) {
-        setCount(value);
-        clearInterval(timer);
-      } else {
-        setCount(Math.floor(current));
-      }
-    }, duration / steps);
-
-    return () => clearInterval(timer);
-  }, [value]);
-
-  const formatNumber = (num: number) => {
-    if (num >= 1000000) {
-      return (num / 1000000).toFixed(1) + 'M';
-    }
-    if (num >= 1000) {
-      return (num / 1000).toFixed(0) + 'K';
-    }
-    return num.toString();
-  };
-
-  return (
-    <span className="tabular-nums">
-      {formatNumber(count)}
-      {suffix}
-    </span>
-  );
-}
 
 export function Hero() {
   const prefersReducedMotion = useReducedMotion();
+  const registrationOpen = useIsRegistrationOpen();
   const [url, setUrl] = useState('');
   const [customSlug, setCustomSlug] = useState('');
   const [shortenedLink, setShortenedLink] = useState<ShortenedLinkData | null>(null);
@@ -87,6 +40,10 @@ export function Hero() {
   const [error, setError] = useState('');
   const [copied, setCopied] = useState(false);
   const [showQR, setShowQR] = useState(false);
+  const urlId = useId();
+  const slugId = useId();
+  const qrPanelId = useId();
+  const factsId = useId();
 
   const handleShorten = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -123,8 +80,6 @@ export function Hero() {
         slug: data.slug,
         originalUrl: data.originalUrl,
         shortUrl: data.shortUrl,
-        qrCode: data.qrCode,
-        metadata: data.metadata,
       });
     } catch (err: unknown) {
       // ApiError from axios interceptor is a plain object, not an Error instance
@@ -145,7 +100,7 @@ export function Hero() {
   };
 
   return (
-    <section id="main-content" className="relative min-h-[90vh] overflow-hidden">
+    <section className="relative min-h-[90vh] overflow-clip">
       {/* Animated Background Pattern */}
       <div className="absolute inset-0 -z-10" aria-hidden="true">
         {/* Grid pattern */}
@@ -224,10 +179,10 @@ export function Hero() {
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.6, delay: 0.2 }}
           >
-            Transform long URLs into powerful short links with{' '}
-            <span className="font-semibold text-foreground">real-time analytics</span>,{' '}
-            <span className="font-semibold text-foreground">custom domains</span>, and{' '}
-            <span className="font-semibold text-foreground">enterprise security</span>.
+            Turn long URLs into short links with{' '}
+            <span className="font-semibold text-foreground">click analytics</span>,{' '}
+            <span className="font-semibold text-foreground">QR codes</span>, and{' '}
+            <span className="font-semibold text-foreground">custom domains</span>.
           </motion.p>
 
           {/* URL Shortener Form */}
@@ -246,7 +201,11 @@ export function Hero() {
 
               <div className="flex flex-col gap-3 sm:flex-row sm:gap-4">
                 <div className="relative flex-1">
+                  <label htmlFor={urlId} className="sr-only">
+                    Long URL
+                  </label>
                   <input
+                    id={urlId}
                     type="text"
                     value={url}
                     onChange={(e) => setUrl(e.target.value)}
@@ -263,16 +222,16 @@ export function Hero() {
                   <span className="relative z-10 flex items-center justify-center gap-2">
                     {loading ? (
                       <>
-                        <svg className="h-5 w-5 animate-spin\" fill="none\" viewBox="0 0 24 24">
-                          <circle className="opacity-25\" cx="12\" cy="12\" r="10\" stroke="currentColor\" strokeWidth="4" />
-                          <path className="opacity-75\" fill="currentColor\" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                        <svg className="h-5 w-5 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+                          <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                          <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
                         </svg>
                         Shortening...
                       </>
                     ) : (
                       <>
                         Shorten URL
-                        <ArrowRightIcon className="h-5 w-5 transition-transform group-hover:translate-x-1" />
+                        <ArrowRightIcon className="h-5 w-5 transition-transform group-hover:translate-x-1" aria-hidden="true" />
                       </>
                     )}
                   </span>
@@ -285,13 +244,17 @@ export function Hero() {
                 <summary className="cursor-pointer text-sm font-medium text-muted-foreground transition-colors hover:text-foreground">
                   <span className="inline-flex items-center gap-1">
                     Advanced Options
-                    <svg className="h-4 w-4 transition-transform group-open:rotate-180" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                    <svg className="h-4 w-4 transition-transform group-open:rotate-180" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
                     </svg>
                   </span>
                 </summary>
                 <div className="mt-4">
+                  <label htmlFor={slugId} className="sr-only">
+                    Custom slug (optional)
+                  </label>
                   <input
+                    id={slugId}
                     type="text"
                     value={customSlug}
                     onChange={(e) => setCustomSlug(e.target.value)}
@@ -304,6 +267,7 @@ export function Hero() {
               {/* Error Message */}
               {error && (
                 <motion.div
+                  role="alert"
                   initial={{ opacity: 0, y: -10 }}
                   animate={{ opacity: 1, y: 0 }}
                   className="mt-4 rounded-lg bg-destructive/10 p-4 text-sm text-destructive"
@@ -324,12 +288,12 @@ export function Hero() {
                   Your shortened link is ready:
                 </p>
                 <div className="mb-4 flex items-center gap-3 rounded-lg bg-accent/50 p-4">
-                  <LinkIcon className="h-5 w-5 flex-shrink-0 text-primary" />
+                  <LinkIcon className="h-5 w-5 flex-shrink-0 text-primary" aria-hidden="true" />
                   <a
                     href={shortenedLink.shortUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="flex-1 truncate text-lg font-semibold text-primary hover:underline"
+                    className="min-w-0 flex-1 truncate text-lg font-semibold text-primary hover:underline"
                   >
                     {shortenedLink.shortUrl}
                   </a>
@@ -337,66 +301,79 @@ export function Hero() {
 
                 <div className="flex flex-wrap gap-3">
                   <button
+                    type="button"
                     onClick={handleCopy}
                     className="flex items-center gap-2 rounded-lg border border-border bg-background px-4 py-2 text-sm font-medium text-foreground transition-all hover:border-primary/50 hover:bg-accent"
                   >
-                    <ClipboardDocumentCheckIcon className="h-4 w-4" />
+                    <ClipboardDocumentCheckIcon className="h-4 w-4" aria-hidden="true" />
                     {copied ? 'Copied!' : 'Copy Link'}
                   </button>
                   <button
+                    type="button"
                     onClick={() => setShowQR(!showQR)}
+                    aria-expanded={showQR}
+                    aria-controls={showQR ? qrPanelId : undefined}
                     className="flex items-center gap-2 rounded-lg border border-border bg-background px-4 py-2 text-sm font-medium text-foreground transition-all hover:border-primary/50 hover:bg-accent"
                   >
-                    <QrCodeIcon className="h-4 w-4" />
+                    <QrCodeIcon className="h-4 w-4" aria-hidden="true" />
                     {showQR ? 'Hide QR Code' : 'Show QR Code'}
                   </button>
-                  <Link
-                    href="/register"
-                    className="flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-all hover:bg-primary/90"
-                  >
-                    View Analytics
-                    <ArrowRightIcon className="h-4 w-4" />
-                  </Link>
+                  {registrationOpen && (
+                    <Link
+                      href="/register"
+                      className="flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-all hover:bg-primary/90"
+                    >
+                      Create a free account
+                      <ArrowRightIcon className="h-4 w-4" aria-hidden="true" />
+                    </Link>
+                  )}
                 </div>
 
-                {showQR && shortenedLink.qrCode && (
+                {showQR && (
                   <motion.div
+                    id={qrPanelId}
                     initial={{ opacity: 0, height: 0 }}
                     animate={{ opacity: 1, height: 'auto' }}
                     className="mt-4 flex justify-center"
                   >
-                    <div className="rounded-lg bg-white p-4">
-                      <Image
-                        src={shortenedLink.qrCode}
-                        alt={`QR Code for ${shortenedLink.shortUrl}`}
-                        width={200}
-                        height={200}
-                        loading="lazy"
-                      />
-                    </div>
+                    <ShortLinkQRCode url={shortenedLink.shortUrl} slug={shortenedLink.slug} />
                   </motion.div>
                 )}
+
+                <p className="mt-4 text-left text-sm text-muted-foreground">
+                  A link made without an account cannot be edited later and has no analytics.
+                  {registrationOpen &&
+                    ' With a free account, every link you create gets click analytics.'}
+                </p>
               </motion.div>
             )}
           </motion.div>
 
-          {/* Stats */}
+          {/* What the Free plan includes */}
           <motion.div
-            className="mx-auto mt-16 grid max-w-4xl grid-cols-3 gap-8"
+            className="mx-auto mt-16 max-w-4xl"
             initial={{ opacity: 0, y: 30 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.6, delay: 0.5 }}
           >
-            {stats.map((stat, index) => (
-              <div key={index} className="text-center">
-                <div className="text-3xl font-bold text-foreground sm:text-4xl lg:text-5xl">
-                  <AnimatedCounter value={stat.value} suffix={stat.suffix} />
-                </div>
-                <div className="mt-1 text-sm text-muted-foreground sm:text-base">
-                  {stat.label}
-                </div>
-              </div>
-            ))}
+            <p
+              id={factsId}
+              className="mb-6 text-sm font-semibold uppercase tracking-wide text-muted-foreground"
+            >
+              The Free plan includes
+            </p>
+            <ul aria-labelledby={factsId} className="grid grid-cols-3 gap-4 sm:gap-8">
+              {freePlanFacts.map((fact) => (
+                <li key={fact.label} className="text-center">
+                  <div className="text-2xl font-bold text-foreground sm:text-4xl lg:text-5xl">
+                    {fact.value}
+                  </div>
+                  <div className="mt-1 text-sm text-muted-foreground sm:text-base">
+                    {fact.label}
+                  </div>
+                </li>
+              ))}
+            </ul>
           </motion.div>
         </div>
       </div>

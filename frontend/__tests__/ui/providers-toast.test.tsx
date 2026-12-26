@@ -4,6 +4,13 @@ import { toast } from 'sonner';
 import { Providers } from '@/providers';
 import { toast as objectToast } from '@/hooks/use-toast';
 
+// The provider tree reads the site-wide settings when it mounts
+jest.mock('@/lib/api/settings', () => ({
+  getPublicSettings: jest
+    .fn()
+    .mockResolvedValue({ maintenanceMode: false, registrationEnabled: true, announcement: '' }),
+}));
+
 describe('toasts', () => {
   beforeAll(() => {
     window.matchMedia = jest.fn().mockReturnValue({

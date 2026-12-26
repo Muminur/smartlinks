@@ -68,8 +68,12 @@ export const API_ENDPOINTS = {
   },
 } as const;
 
+/** Stands for "no limit" in a plan, as it does in the billing API */
+export const UNLIMITED = -1;
+
 /**
- * Subscription Plans
+ * Subscription plans as the landing page presents them. The server enforces
+ * these figures (backend/src/services/planSeed.service.ts): keep the two in step.
  */
 export const PLANS = {
   FREE: {
@@ -78,16 +82,16 @@ export const PLANS = {
     price: 0,
     interval: 'month',
     features: {
+      /** Links that are switched on at the same time */
       maxLinks: 50,
-      maxClicksPerLink: 1000,
-      customSlug: true,
-      analytics: 'basic',
-      customDomain: false,
-      apiAccess: false,
-      teamMembers: 1,
-      linkExpiration: false,
-      passwordProtection: false,
+      /** Tracked clicks per month, over all links together */
+      maxClicksPerMonth: 1000,
+      customDomains: 0,
+      analyticsHistoryDays: 30,
       qrCodes: true,
+      customSlug: true,
+      linkExpiration: true,
+      passwordProtection: false,
     },
   },
   PRO: {
@@ -97,15 +101,13 @@ export const PLANS = {
     interval: 'month',
     features: {
       maxLinks: 1000,
-      maxClicksPerLink: 100000,
+      maxClicksPerMonth: 50000,
+      customDomains: 1,
+      analyticsHistoryDays: 90,
+      qrCodes: true,
       customSlug: true,
-      analytics: 'advanced',
-      customDomain: true,
-      apiAccess: true,
-      teamMembers: 5,
       linkExpiration: true,
       passwordProtection: true,
-      qrCodes: true,
     },
   },
   BUSINESS: {
@@ -115,15 +117,13 @@ export const PLANS = {
     interval: 'month',
     features: {
       maxLinks: 10000,
-      maxClicksPerLink: 1000000,
+      maxClicksPerMonth: 500000,
+      customDomains: 10,
+      analyticsHistoryDays: 365,
+      qrCodes: true,
       customSlug: true,
-      analytics: 'advanced',
-      customDomain: true,
-      apiAccess: true,
-      teamMembers: 20,
       linkExpiration: true,
       passwordProtection: true,
-      qrCodes: true,
     },
   },
   ENTERPRISE: {
@@ -132,19 +132,25 @@ export const PLANS = {
     price: 99,
     interval: 'month',
     features: {
-      maxLinks: -1, // Unlimited
-      maxClicksPerLink: -1, // Unlimited
+      maxLinks: UNLIMITED,
+      maxClicksPerMonth: UNLIMITED,
+      customDomains: UNLIMITED,
+      analyticsHistoryDays: 730,
+      qrCodes: true,
       customSlug: true,
-      analytics: 'advanced',
-      customDomain: true,
-      apiAccess: true,
-      teamMembers: -1, // Unlimited
       linkExpiration: true,
       passwordProtection: true,
-      qrCodes: true,
     },
   },
 } as const;
+
+/** The plans in the order they are offered */
+export const PLAN_ORDER = ['FREE', 'PRO', 'BUSINESS', 'ENTERPRISE'] as const;
+
+/** A plan limit for display: "1,000", or "Unlimited" */
+export function formatPlanLimit(limit: number): string {
+  return limit === UNLIMITED ? 'Unlimited' : limit.toLocaleString('en-US');
+}
 
 /**
  * Local Storage Keys

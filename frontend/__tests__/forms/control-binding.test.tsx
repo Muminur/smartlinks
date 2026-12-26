@@ -10,10 +10,8 @@ import RegisterPage from '@/app/(auth)/register/page';
 import LoginPage from '@/app/(auth)/login/page';
 import { EditLinkModal } from '@/components/links/EditLinkModal';
 import DateRangePicker from '@/components/analytics/DateRangePicker';
-import { DomainSettingsPanel } from '@/components/domains/DomainSettingsPanel';
 import { authApi } from '@/lib/api/auth';
 import * as linksApi from '@/lib/api/links';
-import type { Domain } from '@/lib/api/domains';
 import type { Link } from '@/types';
 
 jest.mock('next/navigation', () => {
@@ -308,24 +306,5 @@ describe('date range picker', () => {
     await user.click(screen.getByRole('button', { name: 'Apply' }));
 
     expect(onChange).toHaveBeenCalledWith(range(10));
-  });
-});
-
-describe('domain settings switches', () => {
-  it('shows SSL renewal as on when it is on but the certificate has expired', () => {
-    renderWithQuery(
-      <DomainSettingsPanel
-        domain={
-          {
-            _id: 'd1',
-            domain: 'go.example.com',
-            status: 'verified',
-            sslStatus: 'expired',
-            sslEnabled: true,
-          } as Domain
-        }
-      />
-    );
-    expect(screen.getByRole('switch', { name: /ssl auto-renewal/i })).toBeChecked();
   });
 });

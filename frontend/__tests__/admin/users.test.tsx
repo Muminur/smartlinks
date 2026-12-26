@@ -6,7 +6,8 @@ import { api } from '@/lib/axios';
 import { navigate, router, visit } from './helpers/navigation';
 import {
   OWN_ID,
-  makeUser,
+  makeUserDetail,
+  makeUserRow,
   ok,
   page,
   renderPage,
@@ -23,7 +24,7 @@ const get = api.get as jest.Mock;
 const post = api.post as jest.Mock;
 const del = api.delete as jest.Mock;
 
-const bob = makeUser();
+const bob = makeUserRow();
 const lastQuery = () => get.mock.lastCall?.[1].params;
 
 beforeEach(() => {
@@ -95,8 +96,8 @@ describe('Users list', () => {
   it('offers no ban or delete for admins, the current one included', async () => {
     get.mockResolvedValue(
       page([
-        makeUser({ _id: OWN_ID, email: 'me@example.com', role: 'admin' }),
-        makeUser({
+        makeUserRow({ _id: OWN_ID, email: 'me@example.com', role: 'admin' }),
+        makeUserRow({
           _id: 'd'.repeat(24),
           email: 'other-admin@example.com',
           role: 'admin',
@@ -208,7 +209,7 @@ describe('Banning', () => {
   });
 
   it('bans the selected users and lists the ones that failed', async () => {
-    const eve = makeUser({ _id: 'e'.repeat(24), email: 'eve@example.com' });
+    const eve = makeUserRow({ _id: 'e'.repeat(24), email: 'eve@example.com' });
     get.mockResolvedValue(page([bob, eve]));
     post.mockResolvedValue(
       ok({
@@ -241,10 +242,61 @@ describe('Banning', () => {
   });
 });
 
+describe('Plans in the users list', () => {
+  const planOf = async (email: string) => {
+    const row = (await screen.findByText(email)).closest('tr')!;
+    return within(row).getByTestId('plan');
+  };
+
+  it('shows the plan in force, and names a paid plan that has ended', async () => {
+    const paid = { type: 'pro', autoRenew: false, endDate: '2026-11-01T00:00:00.000Z' } as const;
+    get.mockResolvedValue(
+      page([
+        makeUserRow({ effectivePlan: { type: 'pro', isExpired: false }, plan: paid }),
+        makeUserRow({
+          _id: 'c'.repeat(24),
+          email: 'eve@example.com',
+          name: 'Eve',
+          plan: paid,
+          effectivePlan: { type: 'free', isExpired: true },
+        }),
+        makeUserRow({ _id: 'd'.repeat(24), email: 'dan@example.com', name: 'Dan' }),
+      ])
+    );
+    renderPage(<AdminUsersPage />);
+
+    expect((await planOf('bob@example.com')).textContent).toBe('Pro');
+    const ended = await planOf('eve@example.com');
+    expect(ended).toHaveTextContent('Free');
+    expect(ended).toHaveTextContent('Pro plan ended');
+    expect((await planOf('dan@example.com')).textContent).toBe('Free');
+  });
+
+  it('lists an account whose paid plan has ended under the Free plan it was asked for', async () => {
+    get.mockResolvedValue(
+      page([
+        makeUserRow({
+          plan: { type: 'business', autoRenew: true, endDate: '2026-10-01T00:00:00.000Z' },
+          effectivePlan: { type: 'free', isExpired: true },
+        }),
+      ])
+    );
+    renderPage(<AdminUsersPage />);
+    await screen.findByText('bob@example.com');
+
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Plan' }), 'free');
+
+    await waitFor(() => expect(lastQuery()).toEqual({ page: 1, limit: 20, planType: 'free' }));
+    const cell = await planOf('bob@example.com');
+    expect(cell).toHaveTextContent('Free');
+    expect(cell).toHaveTextContent('Business plan ended');
+  });
+});
+
 describe('Deleting a user', () => {
   it('needs the email address and leaves the page of the deleted user', async () => {
     visit(`/admin/users/${bob._id}`, { id: bob._id });
-    get.mockResolvedValue(ok({ user: bob, stats: { links: 3, clicks: 9 } }));
+    get.mockResolvedValue(ok(makeUserDetail({ user: bob })));
     del.mockResolvedValue(ok());
     renderPage(<AdminUserPage />);
     await userEvent.click(
@@ -269,5 +321,109 @@ describe('Deleting a user', () => {
     );
     // The deleted account is not loaded again
     expect(get).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('User details', () => {
+  /** The value next to a label of a details list */
+  const valueOf = (label: string) =>
+    screen.getByText(label, { selector: 'dt' }).nextElementSibling;
+
+  const open = async (detail = makeUserDetail()) => {
+    visit(`/admin/users/${detail.user._id}`, { id: detail.user._id });
+    get.mockResolvedValue(ok(detail));
+    renderPage(<AdminUserPage />);
+    await screen.findByRole('heading', { name: detail.user.name });
+  };
+
+  it('shows the plan in force and what the account uses of it', async () => {
+    await open();
+
+    expect(valueOf('Plan')).toHaveTextContent('Pro');
+    expect(valueOf('Renews automatically')).toHaveTextContent('Yes');
+    expect(valueOf('Active links')).toHaveTextContent('8 of 5,000');
+    expect(valueOf('Custom domains')).toHaveTextContent('1 of 3');
+    expect(valueOf('Tracked clicks since Dec 1, 2026')).toHaveTextContent('420 of 100,000');
+    expect(valueOf('All links, inactive ones included')).toHaveTextContent('12');
+    expect(valueOf('All clicks on those links')).toHaveTextContent('3,456');
+    expect(screen.queryByText(/ended/i)).not.toBeInTheDocument();
+  });
+
+  it('writes out a limit that the plan does not have', async () => {
+    const detail = makeUserDetail();
+    await open({
+      ...detail,
+      plan: { ...detail.plan, type: 'enterprise', storedType: 'enterprise' },
+      usage: {
+        ...detail.usage,
+        links: { used: 8, limit: -1, percentage: 0 },
+        clicks: { used: 420, limit: -1, percentage: 0 },
+        domains: { used: 1, limit: -1, percentage: 0 },
+      },
+    });
+
+    expect(valueOf('Active links')).toHaveTextContent('8, no limit');
+    expect(valueOf('Custom domains')).toHaveTextContent('1, no limit');
+    expect(screen.queryByText(/-1/)).not.toBeInTheDocument();
+  });
+
+  it('shows a paid plan that has ended as ended, with the Free plan in force', async () => {
+    const detail = makeUserDetail();
+    await open({
+      ...detail,
+      plan: {
+        type: 'free',
+        storedType: 'pro',
+        isExpired: true,
+        startDate: '2026-10-01T00:00:00.000Z',
+        endDate: '2026-11-01T00:00:00.000Z',
+        autoRenew: false,
+      },
+      usage: {
+        ...detail.usage,
+        links: { used: 8, limit: 50, percentage: 16 },
+        clicks: { used: 420, limit: 1000, percentage: 42 },
+        domains: { used: 1, limit: 0, percentage: 100 },
+        periodStart: '2026-12-01T00:00:00.000Z',
+        periodEnd: '2026-11-01T00:00:00.000Z',
+        nextBillingDate: null,
+        daysRemaining: 0,
+      },
+    });
+
+    expect(valueOf('Plan')).toHaveTextContent('Free');
+    expect(valueOf('Ended plan')).toHaveTextContent('Pro, paid until Nov 1, 2026');
+    expect(valueOf('Active links')).toHaveTextContent('8 of 50');
+    expect(valueOf('Custom domains')).toHaveTextContent('1 of 0');
+    // The dates of the plan that is over are not presented as those of the Free plan
+    expect(screen.queryByText('Plan ends')).not.toBeInTheDocument();
+    expect(screen.queryByText('Renews automatically')).not.toBeInTheDocument();
+  });
+
+  it('says when a running plan ends', async () => {
+    const detail = makeUserDetail();
+    await open({ ...detail, plan: { ...detail.plan, autoRenew: false } });
+
+    expect(valueOf('Plan ends')).toHaveTextContent('Jan 1, 2027');
+    expect(valueOf('Renews automatically')).toHaveTextContent('No');
+  });
+
+  it('has no end date for an account on the Free plan', async () => {
+    const detail = makeUserDetail();
+    await open({
+      ...detail,
+      plan: {
+        type: 'free',
+        storedType: 'free',
+        isExpired: false,
+        startDate: '2026-12-01T00:00:00.000Z',
+        endDate: null,
+        autoRenew: false,
+      },
+    });
+
+    expect(valueOf('Plan')).toHaveTextContent('Free');
+    expect(screen.queryByText('Plan ends')).not.toBeInTheDocument();
+    expect(screen.queryByText('Ended plan')).not.toBeInTheDocument();
   });
 });

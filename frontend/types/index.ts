@@ -22,6 +22,8 @@ export interface Link {
   slug: string;
   originalUrl: string;
   shortUrl: string;
+  /** The custom domain the link was created under; unset for the service's own domain */
+  domain?: string;
   customSlug?: string;
   title?: string;
   description?: string;
@@ -56,6 +58,8 @@ export interface Link {
 
 export interface CreateLinkData {
   originalUrl: string;
+  /** Hostname of one of the account's verified custom domains; left out for the service's own */
+  domain?: string;
   customSlug?: string;
   title?: string;
   description?: string;

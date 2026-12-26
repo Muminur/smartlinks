@@ -34,6 +34,7 @@ export const AUDIT_EVENT_TYPES = [
   'LINK_DELETED',
   'CONFIG_CREATED',
   'CONFIG_UPDATED',
+  'CONFIG_DELETED',
   'TICKET_UPDATED',
   'BACKUP_CREATED',
   'BACKUP_RESTORED',
@@ -74,7 +75,6 @@ export const BACKUP_COLLECTIONS = [
   'audit_logs',
 ] as const;
 
-export const CONFIG_KEY_PATTERN = /^[a-z][a-z0-9_.-]{1,99}$/;
 /** Longest ban reason, flag note, config description and backup description */
 export const MAX_NOTE_LENGTH = 500;
 export const MAX_SEARCH_LENGTH = 100;
@@ -111,6 +111,7 @@ export interface DateRangeParams {
 export interface UserListParams extends PageParams {
   search?: string;
   role?: Filter<UserRole>;
+  /** By the plan in force, as the rows show it and the overview counts it */
   planType?: Filter<PlanType>;
   isBanned?: Filter<BooleanValue>;
 }
@@ -164,7 +165,9 @@ export type AdminPermission =
   | 'config:read'
   | 'config:update'
   | 'backup:create'
-  | 'backup:restore';
+  | 'backup:restore'
+  /** On the refund route of the payments API; only super admins have it by default */
+  | 'payments:refund';
 
 /** The signed-in admin; `permissions` are the ones in effect */
 export interface AdminMe {
@@ -193,14 +196,8 @@ export interface AdminUser {
     endDate?: string | null;
     autoRenew: boolean;
   };
-  quota: {
-    linksCreated: number;
-    linksLimit: number;
-    clicksTracked: number;
-    clicksLimit: number;
-    domainsUsed: number;
-    domainsLimit: number;
-  };
+  /** What the account uses and may use is in `AdminUserDetail.usage` */
+  quota: { linksCreated: number };
   emailVerified: boolean;
   lastLogin?: string | null;
   isBanned?: boolean;
@@ -212,9 +209,51 @@ export interface AdminUser {
   updatedAt?: string;
 }
 
+/** An account in the users list: its record, and the plan in force */
+export interface AdminUserRow extends AdminUser {
+  effectivePlan: {
+    /** `free` once the access of a paid plan has ended */
+    type: PlanType;
+    /** The paid plan on the record (`plan.type`) has ended */
+    isExpired: boolean;
+  };
+}
+
+/** How much of one limit of its plan an account uses */
+export interface UsageMetric {
+  used: number;
+  /** -1 means that the plan sets no limit */
+  limit: number;
+  percentage: number;
+}
+
 export interface AdminUserDetail {
+  /** `user.plan` is the plan as stored; `plan` below says which one is in force */
   user: AdminUser;
+  /** All-time totals over every link of the account */
   stats: { links: number; clicks: number };
+  plan: {
+    /** The tier in force: `free` once a paid plan has ended */
+    type: PlanType;
+    /** The tier on the account's record, which outlasts the end of a paid plan */
+    storedType: PlanType;
+    /** A paid plan is stored whose access has ended */
+    isExpired: boolean;
+    startDate: string | null;
+    endDate: string | null;
+    autoRenew: boolean;
+  };
+  /** Measured the way the account's own usage page measures it */
+  usage: {
+    links: UsageMetric;
+    clicks: UsageMetric;
+    domains: UsageMetric;
+    /** Since when clicks count towards the limit */
+    periodStart: string;
+    periodEnd: string | null;
+    nextBillingDate: string | null;
+    daysRemaining: number;
+  };
 }
 
 export interface BulkBanResult {
@@ -249,6 +288,7 @@ export interface SystemStats {
     active: number;
     banned: number;
     newLast30Days: number;
+    /** By the plan in force: an account whose paid plan has ended counts as free */
     byPlan: Record<PlanType, number>;
   };
   links: {
@@ -383,22 +423,29 @@ export interface AuditLogEntry {
   createdAt?: string;
 }
 
-export interface SystemConfigEntry {
-  _id: string;
+/**
+ * A row of the settings list: one of the settings the server acts on, or a
+ * value an earlier version stored that nothing reads any more.
+ */
+export interface SettingEntry {
+  /** Present when something is stored for the key */
+  _id?: string;
   key: string;
+  /** The value in force; for a row the server ignores, the stored value */
   value: unknown;
   type: ConfigValueType;
-  description?: string;
   category: ConfigCategory;
-  updatedBy?: string;
-  updatedAt?: string;
-}
-
-export interface ConfigUpdate {
-  value: unknown;
-  type?: ConfigValueType;
   description?: string;
-  category?: ConfigCategory;
+  /** Whether the server acts on it */
+  applied: boolean;
+  defaultValue?: unknown;
+  /** The default is in force: nothing usable is stored */
+  isDefault?: boolean;
+  /** A value is stored that the setting cannot have, so the default is in force */
+  storedValueIgnored?: boolean;
+  updatedBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface BackupInfo {

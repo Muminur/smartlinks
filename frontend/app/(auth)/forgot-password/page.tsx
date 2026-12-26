@@ -13,8 +13,10 @@ import {
 } from '@/lib/validations/auth';
 import { authApi } from '@/lib/api/auth';
 import { errorWithWait } from '@/lib/utils/format-wait';
+import { useIsRegistrationOpen } from '@/stores/site-settings-store';
 
 export default function ForgotPasswordPage() {
+  const registrationOpen = useIsRegistrationOpen();
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
@@ -168,17 +170,19 @@ export default function ForgotPasswordPage() {
           </Link>
         </div>
 
-        <div className="mt-8 pt-6 border-t border-gray-200 dark:border-gray-700">
-          <p className="text-center text-sm text-gray-600 dark:text-gray-400">
-            Don&apos;t have an account?{' '}
-            <Link
-              href="/register"
-              className="font-semibold text-orange-600 hover:text-orange-700 dark:text-orange-500 dark:hover:text-orange-400 transition-colors"
-            >
-              Sign up for free
-            </Link>
-          </p>
-        </div>
+        {registrationOpen && (
+          <div className="mt-8 pt-6 border-t border-gray-200 dark:border-gray-700">
+            <p className="text-center text-sm text-gray-600 dark:text-gray-400">
+              Don&apos;t have an account?{' '}
+              <Link
+                href="/register"
+                className="font-semibold text-orange-600 hover:text-orange-700 dark:text-orange-500 dark:hover:text-orange-400 transition-colors"
+              >
+                Sign up for free
+              </Link>
+            </p>
+          </div>
+        )}
       </div>
     </div>
   );

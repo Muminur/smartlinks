@@ -1,23 +1,27 @@
 'use client';
 
 import { useRef, useState, useMemo } from 'react';
-import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { cn } from '@/lib/utils';
 
-interface CountryData {
+export interface MapCountry {
   code: string;
   name: string;
   clicks: number;
   percentage: number;
+  /** Where a click from this country was located, for countries without a hand-placed position */
+  latitude?: number | null;
+  longitude?: number | null;
 }
 
 interface WorldMapProps {
-  data: CountryData[];
-  isLoading?: boolean;
+  data: MapCountry[];
   className?: string;
 }
 
-// Country coordinates for plotting (simplified centroid positions)
+const MAP_WIDTH = 800;
+const MAP_HEIGHT = 500;
+
+// Hand-placed positions on the drawing (simplified centroids)
 const countryCoordinates: Record<string, { x: number; y: number }> = {
   US: { x: 120, y: 180 },
   CA: { x: 130, y: 120 },
@@ -69,60 +73,43 @@ const countryCoordinates: Record<string, { x: number; y: number }> = {
   HU: { x: 400, y: 165 },
 };
 
-// Country names mapping
-const countryNames: Record<string, string> = {
-  US: 'United States',
-  CA: 'Canada',
-  MX: 'Mexico',
-  BR: 'Brazil',
-  AR: 'Argentina',
-  GB: 'United Kingdom',
-  DE: 'Germany',
-  FR: 'France',
-  ES: 'Spain',
-  IT: 'Italy',
-  NL: 'Netherlands',
-  BE: 'Belgium',
-  PL: 'Poland',
-  UA: 'Ukraine',
-  RU: 'Russia',
-  CN: 'China',
-  JP: 'Japan',
-  KR: 'South Korea',
-  IN: 'India',
-  AU: 'Australia',
-  NZ: 'New Zealand',
-  ZA: 'South Africa',
-  NG: 'Nigeria',
-  EG: 'Egypt',
-  AE: 'UAE',
-  SA: 'Saudi Arabia',
-  ID: 'Indonesia',
-  PH: 'Philippines',
-  TH: 'Thailand',
-  VN: 'Vietnam',
-  SG: 'Singapore',
-  MY: 'Malaysia',
-  PK: 'Pakistan',
-  BD: 'Bangladesh',
-  TR: 'Turkey',
-  IL: 'Israel',
-  SE: 'Sweden',
-  NO: 'Norway',
-  FI: 'Finland',
-  DK: 'Denmark',
-  AT: 'Austria',
-  CH: 'Switzerland',
-  PT: 'Portugal',
-  IE: 'Ireland',
-  GR: 'Greece',
-  CZ: 'Czech Republic',
-  RO: 'Romania',
-  HU: 'Hungary',
-};
+/**
+ * Where a country goes on the drawing, or null when that cannot be told.
+ * Outside the hand-placed positions the drawing is close to an equirectangular
+ * projection, so a latitude and longitude land near the right spot.
+ */
+export function mapPosition(country: MapCountry): { x: number; y: number } | null {
+  const placed = countryCoordinates[country.code];
+  if (placed) return placed;
 
-export function WorldMap({ data, isLoading = false, className }: WorldMapProps) {
-  const [hoveredCountry, setHoveredCountry] = useState<CountryData | null>(null);
+  const { latitude, longitude } = country;
+  if (typeof latitude !== 'number' || typeof longitude !== 'number') return null;
+
+  const margin = 12;
+  const within = (value: number, size: number) => Math.min(size - margin, Math.max(margin, value));
+  return {
+    x: within(355 + 2.36 * longitude, MAP_WIDTH),
+    y: within(294 - 2.857 * latitude, MAP_HEIGHT),
+  };
+}
+
+const clicksText = (country: MapCountry) =>
+  `${country.clicks.toLocaleString('en-US')} ${country.clicks === 1 ? 'click' : 'clicks'} (${country.percentage.toFixed(1)}%)`;
+
+const legend = [
+  { label: 'Low', dot: 'bg-green-500' },
+  { label: 'Medium', dot: 'bg-yellow-500' },
+  { label: 'High', dot: 'bg-orange-500' },
+  { label: 'Very High', dot: 'bg-red-500' },
+];
+
+/**
+ * A schematic world map with one marker per country, sized and coloured by its
+ * share of the busiest country's clicks. Hovering is its only interaction, so
+ * show the same figures as text next to it.
+ */
+export function WorldMap({ data, className }: WorldMapProps) {
+  const [hoveredCountry, setHoveredCountry] = useState<MapCountry | null>(null);
   const [tooltipPosition, setTooltipPosition] = useState({ x: 0, y: 0 });
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -146,7 +133,7 @@ export function WorldMap({ data, isLoading = false, className }: WorldMapProps) 
     return '#22c55e'; // green
   };
 
-  const handleMouseMove = (e: React.MouseEvent, _country: CountryData) => {
+  const handleMouseMove = (e: React.MouseEvent) => {
     if (containerRef.current) {
       const rect = containerRef.current.getBoundingClientRect();
       setTooltipPosition({
@@ -156,187 +143,135 @@ export function WorldMap({ data, isLoading = false, className }: WorldMapProps) 
     }
   };
 
-  if (isLoading) {
-    return (
-      <Card className={cn('h-[400px]', className)}>
-        <CardHeader>
-          <CardTitle>Geographic Distribution</CardTitle>
-        </CardHeader>
-        <CardContent className="flex items-center justify-center h-[300px]">
-          <div className="animate-pulse text-muted-foreground">Loading map data...</div>
-        </CardContent>
-      </Card>
-    );
-  }
-
   return (
-    <Card className={cn('', className)}>
-      <CardHeader>
-        <CardTitle>Geographic Distribution</CardTitle>
-      </CardHeader>
-      <CardContent>
-        <div
-          ref={containerRef}
-          className="relative w-full h-[350px] bg-muted/30 rounded-lg overflow-hidden"
+    <div className={className}>
+      <div
+        ref={containerRef}
+        className="relative aspect-[8/5] w-full overflow-hidden rounded-lg bg-muted/30"
+      >
+        {/* SVG World Map Outline (simplified) */}
+        <svg
+          viewBox={`0 0 ${MAP_WIDTH} ${MAP_HEIGHT}`}
+          className="absolute inset-0 w-full h-full"
+          style={{ opacity: 0.3 }}
+          aria-hidden="true"
         >
-          {/* SVG World Map Outline (simplified) */}
-          <svg
-            viewBox="0 0 800 500"
-            className="absolute inset-0 w-full h-full"
-            style={{ opacity: 0.3 }}
+          {/* Simplified continent outlines */}
+          <path
+            d="M50,100 Q150,80 250,150 L200,300 Q100,250 50,200 Z"
+            fill="currentColor"
+            className="text-muted-foreground/20"
+          />
+          <path
+            d="M150,280 Q180,250 220,280 L250,450 Q180,480 140,400 Z"
+            fill="currentColor"
+            className="text-muted-foreground/20"
+          />
+          <path
+            d="M300,100 Q450,80 500,150 L480,220 Q380,240 320,180 Z"
+            fill="currentColor"
+            className="text-muted-foreground/20"
+          />
+          <path
+            d="M350,220 Q450,200 480,280 L450,400 Q380,420 350,350 Z"
+            fill="currentColor"
+            className="text-muted-foreground/20"
+          />
+          <path
+            d="M480,100 Q650,50 750,150 L700,300 Q550,350 480,250 Z"
+            fill="currentColor"
+            className="text-muted-foreground/20"
+          />
+          <path
+            d="M620,320 Q700,300 750,350 L730,450 Q650,480 620,400 Z"
+            fill="currentColor"
+            className="text-muted-foreground/20"
+          />
+        </svg>
+
+        {/* Country markers */}
+        <svg
+          viewBox={`0 0 ${MAP_WIDTH} ${MAP_HEIGHT}`}
+          className="absolute inset-0 w-full h-full"
+          role="img"
+          aria-label="Map of clicks by country"
+        >
+          {data.map((country) => {
+            const coords = mapPosition(country);
+            if (!coords) return null;
+
+            const size = getCircleSize(country.clicks);
+            const color = getCircleColor(country.clicks);
+
+            return (
+              <g
+                key={country.code}
+                onMouseEnter={() => setHoveredCountry(country)}
+                onMouseLeave={() => setHoveredCountry(null)}
+                onMouseMove={handleMouseMove}
+                className="cursor-pointer transition-transform hover:scale-110"
+                style={{ transformOrigin: `${coords.x}px ${coords.y}px` }}
+              >
+                <title>{`${country.name}: ${clicksText(country)}`}</title>
+                {/* Outer glow */}
+                <circle
+                  cx={coords.x}
+                  cy={coords.y}
+                  r={size + 4}
+                  fill={color}
+                  opacity={0.2}
+                />
+                {/* Main circle */}
+                <circle
+                  cx={coords.x}
+                  cy={coords.y}
+                  r={size}
+                  fill={color}
+                  opacity={0.8}
+                />
+                {/* Inner highlight */}
+                <circle
+                  cx={coords.x - size * 0.2}
+                  cy={coords.y - size * 0.2}
+                  r={size * 0.3}
+                  fill="white"
+                  opacity={0.3}
+                />
+              </g>
+            );
+          })}
+        </svg>
+
+        {/* Tooltip */}
+        {hoveredCountry && (
+          <div
+            aria-hidden="true"
+            className="absolute z-50 bg-popover text-popover-foreground px-3 py-2 rounded-lg shadow-lg text-sm pointer-events-none"
+            style={{
+              left: tooltipPosition.x + 10,
+              top: tooltipPosition.y - 40,
+              transform: 'translateX(-50%)',
+            }}
           >
-            {/* Simplified continent outlines */}
-            <path
-              d="M50,100 Q150,80 250,150 L200,300 Q100,250 50,200 Z"
-              fill="currentColor"
-              className="text-muted-foreground/20"
-            />
-            <path
-              d="M150,280 Q180,250 220,280 L250,450 Q180,480 140,400 Z"
-              fill="currentColor"
-              className="text-muted-foreground/20"
-            />
-            <path
-              d="M300,100 Q450,80 500,150 L480,220 Q380,240 320,180 Z"
-              fill="currentColor"
-              className="text-muted-foreground/20"
-            />
-            <path
-              d="M350,220 Q450,200 480,280 L450,400 Q380,420 350,350 Z"
-              fill="currentColor"
-              className="text-muted-foreground/20"
-            />
-            <path
-              d="M480,100 Q650,50 750,150 L700,300 Q550,350 480,250 Z"
-              fill="currentColor"
-              className="text-muted-foreground/20"
-            />
-            <path
-              d="M620,320 Q700,300 750,350 L730,450 Q650,480 620,400 Z"
-              fill="currentColor"
-              className="text-muted-foreground/20"
-            />
-          </svg>
-
-          {/* Country markers */}
-          <svg viewBox="0 0 800 500" className="absolute inset-0 w-full h-full">
-            {data.map((country) => {
-              const coords = countryCoordinates[country.code];
-              if (!coords) return null;
-
-              const size = getCircleSize(country.clicks);
-              const color = getCircleColor(country.clicks);
-
-              return (
-                <g
-                  key={country.code}
-                  onMouseEnter={() => setHoveredCountry(country)}
-                  onMouseLeave={() => setHoveredCountry(null)}
-                  onMouseMove={(e) => handleMouseMove(e, country)}
-                  className="cursor-pointer transition-transform hover:scale-110"
-                  style={{ transformOrigin: `${coords.x}px ${coords.y}px` }}
-                >
-                  {/* Outer glow */}
-                  <circle
-                    cx={coords.x}
-                    cy={coords.y}
-                    r={size + 4}
-                    fill={color}
-                    opacity={0.2}
-                  />
-                  {/* Main circle */}
-                  <circle
-                    cx={coords.x}
-                    cy={coords.y}
-                    r={size}
-                    fill={color}
-                    opacity={0.8}
-                  />
-                  {/* Inner highlight */}
-                  <circle
-                    cx={coords.x - size * 0.2}
-                    cy={coords.y - size * 0.2}
-                    r={size * 0.3}
-                    fill="white"
-                    opacity={0.3}
-                  />
-                </g>
-              );
-            })}
-          </svg>
-
-          {/* Tooltip */}
-          {hoveredCountry && (
-            <div
-              className="absolute z-50 bg-popover text-popover-foreground px-3 py-2 rounded-lg shadow-lg text-sm pointer-events-none"
-              style={{
-                left: tooltipPosition.x + 10,
-                top: tooltipPosition.y - 40,
-                transform: 'translateX(-50%)',
-              }}
-            >
-              <div className="font-semibold">
-                {countryNames[hoveredCountry.code] || hoveredCountry.name}
-              </div>
-              <div className="text-muted-foreground">
-                {hoveredCountry.clicks.toLocaleString()} clicks ({hoveredCountry.percentage.toFixed(1)}%)
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Legend */}
-        <div className="mt-4 flex items-center justify-center gap-6 text-sm">
-          <div className="flex items-center gap-2">
-            <div className="w-3 h-3 rounded-full bg-green-500" />
-            <span className="text-muted-foreground">Low</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <div className="w-3 h-3 rounded-full bg-yellow-500" />
-            <span className="text-muted-foreground">Medium</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <div className="w-3 h-3 rounded-full bg-orange-500" />
-            <span className="text-muted-foreground">High</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <div className="w-3 h-3 rounded-full bg-red-500" />
-            <span className="text-muted-foreground">Very High</span>
-          </div>
-        </div>
-
-        {/* Top Countries List */}
-        {data.length > 0 && (
-          <div className="mt-4 space-y-2">
-            <h4 className="text-sm font-medium text-muted-foreground">Top Countries</h4>
-            <div className="grid grid-cols-2 gap-2">
-              {data.slice(0, 6).map((country, index) => (
-                <div
-                  key={country.code}
-                  className="flex items-center justify-between p-2 rounded-md bg-muted/50"
-                >
-                  <div className="flex items-center gap-2">
-                    <span className="text-muted-foreground text-xs">{index + 1}.</span>
-                    <span className="text-sm font-medium">
-                      {countryNames[country.code] || country.name}
-                    </span>
-                  </div>
-                  <span className="text-sm text-muted-foreground">
-                    {country.clicks.toLocaleString()}
-                  </span>
-                </div>
-              ))}
-            </div>
+            <div className="font-semibold">{hoveredCountry.name}</div>
+            <div className="text-muted-foreground">{clicksText(hoveredCountry)}</div>
           </div>
         )}
+      </div>
 
-        {data.length === 0 && (
-          <div className="mt-4 text-center text-muted-foreground">
-            No geographic data available yet. Clicks will appear here as they are tracked.
-          </div>
-        )}
-      </CardContent>
-    </Card>
+      {/* Legend */}
+      <ul
+        aria-label="Marker colours, by clicks compared with the busiest country"
+        className="mt-4 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-sm"
+      >
+        {legend.map(({ label, dot }) => (
+          <li key={label} className="flex items-center gap-2">
+            <span aria-hidden="true" className={cn('h-3 w-3 rounded-full', dot)} />
+            <span className="text-muted-foreground">{label}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

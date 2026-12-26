@@ -4,6 +4,7 @@ import api, { navigation, type ApiError } from '../axios';
 import type { ApiResponse } from '@/types';
 import { currentUserKey } from './auth';
 import { formatWait } from '../utils/format-wait';
+import { UNLIMITED } from '../constants';
 
 /**
  * Billing API Client
@@ -18,10 +19,15 @@ export type BillingCycle = 'monthly' | 'yearly';
 
 export const TIER_ORDER: readonly Tier[] = ['free', 'pro', 'business', 'enterprise'];
 
+/**
+ * What a plan allows, as the server enforces it. The three limits are -1 when
+ * there is none.
+ */
 export interface PlanFeatures {
   linksLimit: number;
   clicksLimit: number;
   customDomains: number;
+  /** Days of analytics history */
   analyticsRetention: number;
   teamMembers: number;
   customSlugs: boolean;
@@ -50,13 +56,23 @@ export interface Plan {
   createdAt: string;
   updatedAt: string;
   features: PlanFeatures;
-  limits: { maxLinksPerDay: number; maxApiCalls: number; maxTeamSize: number };
+}
+
+/** A paid plan or trial that the account no longer has */
+export interface EndedPlan {
+  plan: Tier;
+  name: string;
+  /** When access ended; the free plan applies from then on */
+  endedAt: string;
+  wasTrial: boolean;
 }
 
 export interface Subscription {
+  /** The plan in force: the free plan as soon as access to a paid plan has ended */
   plan: Tier;
   currentPlan: Tier;
   planDetails: Plan | null;
+  /** Always true, since `plan` is the plan in force; see `endedPlan` for one that lapsed */
   isActive: boolean;
   isTrial: boolean;
   trialEndsAt: string | null;
@@ -67,6 +83,8 @@ export interface Subscription {
   scheduledPlan: Tier | null;
   daysRemaining: number;
   isExpiringSoon: boolean;
+  /** Set from the end of a paid plan until the server has moved the account to the free plan */
+  endedPlan: EndedPlan | null;
 }
 
 export interface Metric {
@@ -491,46 +509,52 @@ export function formatBillingDate(value: string | null | undefined): string | nu
   return date.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
 }
 
+/** A limit of the plans and usage APIs for display; they send -1 for "no limit" */
 export function formatLimit(limit: number): string {
-  return limit === -1 ? 'Unlimited' : limit.toLocaleString('en-US');
+  return limit === UNLIMITED ? 'Unlimited' : limit.toLocaleString('en-US');
 }
 
-export const FEATURE_LABELS: Record<keyof PlanFeatures, string> = {
-  linksLimit: 'Links',
-  clicksLimit: 'Clicks',
+/**
+ * The features a plan can really differ in, in display order. The API sends
+ * more fields (team members, API access, advanced analytics, white label,
+ * priority support), but the product has none of those, so they are not listed.
+ */
+export const FEATURE_LABELS = {
+  linksLimit: 'Active links',
+  clicksLimit: 'Tracked clicks per month',
   customDomains: 'Custom domains',
-  analyticsRetention: 'Analytics history (days)',
-  teamMembers: 'Team members',
+  analyticsRetention: 'Analytics history',
   customSlugs: 'Custom slugs',
   qrCodes: 'QR codes',
-  passwordProtection: 'Password protection',
-  linkExpiration: 'Link expiration',
+  passwordProtection: 'Password-protected links',
+  linkExpiration: 'Link expiry',
   bulkOperations: 'Bulk operations',
-  apiAccess: 'API access',
-  advancedAnalytics: 'Advanced analytics',
-  whiteLabel: 'White label',
-  prioritySupport: 'Priority support',
-};
+} as const satisfies Partial<Record<keyof PlanFeatures, string>>;
+
+export type ListedFeature = keyof typeof FEATURE_LABELS;
 
 /** The plan's features in a fixed order, ready to display */
-export function listFeatures(
-  features: PlanFeatures
-): { key: keyof PlanFeatures; label: string; value: string; included: boolean }[] {
-  return (Object.keys(FEATURE_LABELS) as (keyof PlanFeatures)[])
+export function listFeatures({ billingCycle, features }: Pick<Plan, 'billingCycle' | 'features'>): {
+  key: ListedFeature;
+  label: string;
+  value: string;
+  included: boolean;
+}[] {
+  return (Object.keys(FEATURE_LABELS) as ListedFeature[])
     .filter((key) => features[key] !== undefined && features[key] !== null)
     .map((key) => {
       const value = features[key];
       const included = typeof value === 'number' ? value !== 0 : value;
-      return {
-        key,
-        label: FEATURE_LABELS[key],
-        value:
-          typeof value === 'number' && included
-            ? formatLimit(value)
-            : included
-              ? 'Included'
-              : 'Not included',
-        included,
-      };
+      // Clicks are counted over the billing period
+      const label =
+        key === 'clicksLimit' && billingCycle === 'yearly'
+          ? 'Tracked clicks per year'
+          : FEATURE_LABELS[key];
+
+      let text = included ? 'Included' : 'Not included';
+      if (typeof value === 'number' && included) {
+        text = key === 'analyticsRetention' ? `${formatLimit(value)} days` : formatLimit(value);
+      }
+      return { key, label, value: text, included };
     });
 }

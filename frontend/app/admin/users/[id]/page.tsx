@@ -22,9 +22,39 @@ import {
 } from '@/components/admin/ui';
 import { UserActions } from '@/components/admin/user-actions';
 import { getUser } from '@/lib/api/admin';
+import type { AdminUserDetail, UsageMetric } from '@/types/admin';
 
-const formatUsage = (used: number, limit: number): string =>
-  `${formatNumber(used)} of ${formatNumber(limit)}`;
+/** "8 of 50"; a plan without that limit has -1 for it */
+const formatUsage = ({ used, limit }: UsageMetric): string =>
+  limit < 0
+    ? `${formatNumber(used)}, no limit`
+    : `${formatNumber(used)} of ${formatNumber(limit)}`;
+
+/**
+ * The plan in force. The dates on the account's record belong to the paid plan
+ * it names, so they are shown only while that plan runs; once it has ended the
+ * account is on the Free plan, and the ended plan is named beside it.
+ */
+function planRows({
+  type,
+  storedType,
+  isExpired,
+  endDate,
+  autoRenew,
+}: AdminUserDetail['plan']): Array<[string, string]> {
+  if (isExpired) {
+    return [
+      ['Plan', humanize(type)],
+      ['Ended plan', `${humanize(storedType)}, paid until ${formatDate(endDate)}`],
+    ];
+  }
+  if (type === 'free' || !endDate) return [['Plan', humanize(type)]];
+  return [
+    ['Plan', humanize(type)],
+    ['Plan ends', formatDate(endDate)],
+    ['Renews automatically', autoRenew ? 'Yes' : 'No'],
+  ];
+}
 
 export default function AdminUserPage() {
   const { id } = useParams<{ id: string }>();
@@ -41,7 +71,7 @@ export default function AdminUserPage() {
         Back to users
       </Link>
       <QueryView query={query}>
-        {({ user, stats }) => (
+        {({ user, stats, plan, usage }) => (
           <div className="space-y-6">
             <PageHeader title={user.name} description={user.email}>
               {!deleted && (
@@ -120,33 +150,13 @@ export default function AdminUserPage() {
               <Section title="Plan and usage">
                 <Details
                   items={[
-                    ['Plan', humanize(user.plan.type)],
-                    ['Plan ends', formatDate(user.plan.endDate)],
+                    ...planRows(plan),
+                    ['Active links', formatUsage(usage.links)],
                     [
-                      'Renews automatically',
-                      user.plan.autoRenew ? 'Yes' : 'No',
+                      `Tracked clicks since ${formatDate(usage.periodStart)}`,
+                      formatUsage(usage.clicks),
                     ],
-                    [
-                      'Links',
-                      formatUsage(
-                        user.quota.linksCreated,
-                        user.quota.linksLimit
-                      ),
-                    ],
-                    [
-                      'Clicks',
-                      formatUsage(
-                        user.quota.clicksTracked,
-                        user.quota.clicksLimit
-                      ),
-                    ],
-                    [
-                      'Domains',
-                      formatUsage(
-                        user.quota.domainsUsed,
-                        user.quota.domainsLimit
-                      ),
-                    ],
+                    ['Custom domains', formatUsage(usage.domains)],
                     [
                       'All links, inactive ones included',
                       formatNumber(stats.links),

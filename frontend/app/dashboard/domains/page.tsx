@@ -12,10 +12,11 @@ import {
   Search,
   MoreVertical,
   Trash2,
-  Settings,
+  ArrowRightLeft,
   BarChart3,
   BookOpen,
 } from 'lucide-react';
+import { format } from 'date-fns';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Badge } from '@/components/ui/badge';
@@ -35,16 +36,76 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { DomainTransferNote } from '@/components/domains/DomainTransferNote';
 import { AddDomainWizard } from '@/components/domains/AddDomainWizard';
 import { VerificationStatus } from '@/components/domains/VerificationStatus';
-import { useDomains, useDeleteDomain } from '@/hooks/useDomains';
+import { CertificateDialog } from '@/components/domains/CertificateDialog';
+import { TransferOfferDialog } from '@/components/domains/TransferOfferDialog';
+import { IncomingTransfers } from '@/components/domains/IncomingTransfers';
+import {
+  useDomains,
+  useDeleteDomain,
+  useCancelTransferOffer,
+  useCheckCertificate,
+} from '@/hooks/useDomains';
 import type { Domain } from '@/lib/api/domains';
 import { toast } from 'sonner';
 import { announceToScreenReader } from '@/lib/accessibility';
 import { Skeleton } from '@/components/ui/skeleton';
 import { EmptyState } from '@/components/ui/EmptyState';
 import { useRouter } from 'next/navigation';
+
+const day = (date: string) => format(new Date(date), 'MMM d, yyyy');
+
+/**
+ * What is on record from the last certificate check. Nothing looks at the
+ * certificate in between, so every wording is that of the last check: one that
+ * fails takes "valid" away again.
+ */
+function CertificateState({ domain }: { domain: Domain }) {
+  const { sslStatus, sslExpiresAt } = domain;
+  const detailClass = 'mt-1 block text-xs text-muted-foreground';
+
+  if (sslStatus === 'valid') {
+    return (
+      <div data-testid="certificate-state">
+        <Badge variant="outline">
+          <Shield className="mr-1 h-3 w-3" aria-hidden="true" />
+          Valid at last check
+        </Badge>
+        {sslExpiresAt && <span className={detailClass}>until {day(sslExpiresAt)}</span>}
+      </div>
+    );
+  }
+  // Valid when it was checked, but that certificate has run out since: it may
+  // have been renewed, which only a new check can tell
+  if (sslStatus === 'stale' && sslExpiresAt) {
+    return (
+      <div data-testid="certificate-state">
+        <Badge variant="outline" className="border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400">
+          Check again
+        </Badge>
+        <span className={detailClass}>was valid until {day(sslExpiresAt)}</span>
+      </div>
+    );
+  }
+  if (sslStatus === 'expired' && sslExpiresAt) {
+    return (
+      <div data-testid="certificate-state">
+        <Badge variant="outline" className="border-red-500/20 bg-red-500/10 text-red-600">
+          Expired {day(sslExpiresAt)}
+        </Badge>
+      </div>
+    );
+  }
+  // Never checked, or the last check found no certificate that is valid for the domain
+  return (
+    <div data-testid="certificate-state">
+      <Badge variant="outline" className="text-muted-foreground">
+        Not confirmed
+      </Badge>
+    </div>
+  );
+}
 
 export default function DomainsPage() {
   const router = useRouter();
@@ -53,6 +114,8 @@ export default function DomainsPage() {
   const [wizardOpen, setWizardOpen] = React.useState(false);
   const [verificationModalOpen, setVerificationModalOpen] = React.useState(false);
   const [selectedDomain, setSelectedDomain] = React.useState<Domain | null>(null);
+  const [transferDomain, setTransferDomain] = React.useState<Domain | null>(null);
+  const [certificateDomain, setCertificateDomain] = React.useState<Domain | null>(null);
   const [searchQuery, setSearchQuery] = React.useState('');
   const [statusFilter, setStatusFilter] = React.useState<Domain['status'] | 'all'>('all');
 
@@ -64,6 +127,8 @@ export default function DomainsPage() {
 
   // Mutations
   const deleteMutation = useDeleteDomain();
+  const cancelOffer = useCancelTransferOffer();
+  const certificateCheck = useCheckCertificate();
 
   // Show error toast
   React.useEffect(() => {
@@ -90,6 +155,11 @@ export default function DomainsPage() {
   const handleVerify = (domain: Domain) => {
     setSelectedDomain(domain);
     setVerificationModalOpen(true);
+  };
+
+  const handleCheckCertificate = (domain: Domain) => {
+    setCertificateDomain(domain);
+    certificateCheck.mutate(domain._id);
   };
 
   const handleDelete = async (domain: Domain) => {
@@ -241,21 +311,28 @@ export default function DomainsPage() {
             </CardContent>
           </Card>
 
-          <Card className="border-blue-500/20 bg-gradient-to-br from-blue-500/5 to-blue-500/10 hover:shadow-lg transition-all duration-300">
+          <Card
+            data-testid="certificate-count"
+            className="border-blue-500/20 bg-gradient-to-br from-blue-500/5 to-blue-500/10 hover:shadow-lg transition-all duration-300"
+          >
             <CardContent className="pt-6">
               <div className="flex items-center justify-between">
-                <div className="text-sm font-medium text-muted-foreground">SSL Protected</div>
+                <div className="text-sm font-medium text-muted-foreground">
+                  Certificate valid at last check
+                </div>
                 <div className="rounded-lg bg-blue-100 p-2 dark:bg-blue-950">
                   <Shield className="h-4 w-4 text-blue-600 dark:text-blue-400" />
                 </div>
               </div>
               <div className="mt-2 text-3xl font-bold">
-                {data.data.filter((d) => d.sslStatus === 'active').length}
+                {data.data.filter((d) => d.sslStatus === 'valid').length}
               </div>
             </CardContent>
           </Card>
         </div>
       )}
+
+      <IncomingTransfers />
 
       {/* Search & Filters */}
       <Card>
@@ -320,7 +397,7 @@ export default function DomainsPage() {
                 <TableRow>
                   <TableHead>Domain</TableHead>
                   <TableHead>Status</TableHead>
-                  <TableHead>SSL</TableHead>
+                  <TableHead>Certificate</TableHead>
                   <TableHead>Verification</TableHead>
                   <TableHead>Added</TableHead>
                   <TableHead className="text-right">Actions</TableHead>
@@ -334,19 +411,27 @@ export default function DomainsPage() {
                         <Globe className="h-4 w-4 text-muted-foreground" />
                         <span className="font-medium">{domain.domain}</span>
                       </div>
+                      {domain.pendingTransfer && (
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                          <span className="break-all">
+                            Offered to {domain.pendingTransfer.toEmail} until{' '}
+                            {day(domain.pendingTransfer.expiresAt)}
+                          </span>
+                          <button
+                            type="button"
+                            className="rounded font-medium underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                            onClick={() => cancelOffer.mutate(domain._id)}
+                            disabled={cancelOffer.isPending}
+                            aria-label={`Cancel the transfer offer for ${domain.domain}`}
+                          >
+                            Cancel offer
+                          </button>
+                        </div>
+                      )}
                     </TableCell>
                     <TableCell>{getStatusBadge(domain.status)}</TableCell>
                     <TableCell>
-                      {domain.sslStatus === 'active' ? (
-                        <Badge className="bg-green-500/10 text-green-600 border-green-500/20">
-                          <Shield className="h-3 w-3 mr-1" />
-                          Active
-                        </Badge>
-                      ) : (
-                        <Badge variant="outline" className="text-muted-foreground">
-                          None
-                        </Badge>
-                      )}
+                      <CertificateState domain={domain} />
                     </TableCell>
                     <TableCell>
                       <span className="text-sm capitalize">{domain.verificationMethod}</span>
@@ -359,7 +444,11 @@ export default function DomainsPage() {
                     <TableCell className="text-right">
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
-                          <Button variant="ghost" size="icon">
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            aria-label={`Actions for ${domain.domain}`}
+                          >
                             <MoreVertical className="h-4 w-4" />
                           </Button>
                         </DropdownMenuTrigger>
@@ -379,10 +468,18 @@ export default function DomainsPage() {
                             <BarChart3 className="mr-2 h-4 w-4" />
                             View Analytics
                           </DropdownMenuItem>
-                          <DropdownMenuItem>
-                            <Settings className="mr-2 h-4 w-4" />
-                            Settings
-                          </DropdownMenuItem>
+                          {domain.status !== 'pending' && (
+                            <DropdownMenuItem onClick={() => handleCheckCertificate(domain)}>
+                              <Shield className="mr-2 h-4 w-4" />
+                              Check certificate
+                            </DropdownMenuItem>
+                          )}
+                          {domain.status !== 'pending' && !domain.pendingTransfer && (
+                            <DropdownMenuItem onClick={() => setTransferDomain(domain)}>
+                              <ArrowRightLeft className="mr-2 h-4 w-4" />
+                              Transfer to another account
+                            </DropdownMenuItem>
+                          )}
                           <DropdownMenuSeparator />
                           <DropdownMenuItem
                             onClick={() => handleDelete(domain)}
@@ -402,8 +499,6 @@ export default function DomainsPage() {
         </CardContent>
       </Card>
 
-      <DomainTransferNote />
-
       {/* Modals */}
       <AddDomainWizard
         open={wizardOpen}
@@ -416,6 +511,7 @@ export default function DomainsPage() {
 
       {selectedDomain && (
         <VerificationStatus
+          key={selectedDomain._id}
           open={verificationModalOpen}
           onOpenChange={setVerificationModalOpen}
           domain={selectedDomain}
@@ -423,6 +519,21 @@ export default function DomainsPage() {
             refetch();
             setVerificationModalOpen(false);
           }}
+        />
+      )}
+
+      {transferDomain && (
+        <TransferOfferDialog
+          domain={transferDomain}
+          onOpenChange={(open) => !open && setTransferDomain(null)}
+        />
+      )}
+
+      {certificateDomain && (
+        <CertificateDialog
+          domain={certificateDomain}
+          check={certificateCheck}
+          onOpenChange={(open) => !open && setCertificateDomain(null)}
         />
       )}
     </div>

@@ -1,3 +1,4 @@
+import { createElement } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import type {
@@ -12,10 +13,34 @@ import * as linksApi from '@/lib/api/links';
 import { importLinks, summariseImport } from '@/lib/import-links';
 import { exportNotice } from '@/lib/download';
 import { errorWithWait } from '@/lib/utils/format-wait';
+import { isPlanRefusal } from '@/lib/plan-refusal';
+import { shortUrlOf } from '@/lib/link-url';
+import { copyToClipboard } from '@/lib/utils';
+import { PlansLink } from '@/components/billing/PlanRefusalNotice';
 
 /** The API client rejects with a plain { message, code, status } object */
 const errorMessage = (error: unknown, fallback: string) =>
   (error as { message?: string })?.message || fallback;
+
+/**
+ * For the notice of a refusal by the plan: it leads to the plans, and stays
+ * until it is closed so that there is time to follow it.
+ */
+const withPlansLink = (isRefusedByPlan: boolean) =>
+  isRefusedByPlan ? { action: createElement(PlansLink), duration: Infinity } : undefined;
+
+/** Reports a failed request with the server's message */
+function reportError(error: unknown, fallback: string) {
+  toast.error(errorMessage(error, fallback), withPlansLink(isPlanRefusal(error)));
+}
+
+interface RefusalOptions {
+  /**
+   * The caller shows a refusal by the plan next to its form (see
+   * PlanRefusalNotice), so the hook does not report it a second time.
+   */
+  showsPlanRefusal?: boolean;
+}
 
 /** Reports a batch result, naming the reasons when only some links succeeded */
 function reportBatch(result: BatchResult, done: string) {
@@ -23,9 +48,11 @@ function reportBatch(result: BatchResult, done: string) {
     toast.success(`${done} ${result.succeeded} link(s)`);
     return;
   }
-  const reasons = new Set(result.results.flatMap((item) => item.error?.message ?? []));
+  const errors = result.results.flatMap((item) => item.error ?? []);
+  const reasons = new Set(errors.map((error) => error.message));
   toast.warning(`${done} ${result.succeeded} of ${result.total} link(s). ${result.failed} failed.`, {
     description: [...reasons].slice(0, 3).join('\n'),
+    ...withPlansLink(errors.some(isPlanRefusal)),
   });
 }
 
@@ -40,7 +67,6 @@ export const linksKeys = {
   details: () => [...linksKeys.all, 'detail'] as const,
   detail: (id: string) => [...linksKeys.details(), id] as const,
   tags: () => [...linksKeys.all, 'tags'] as const,
-  analytics: (id: string) => [...linksKeys.all, 'analytics', id] as const,
 };
 
 /**
@@ -83,28 +109,26 @@ export function useTags() {
 }
 
 /**
- * Hook to fetch link analytics
- */
-export function useLinkAnalytics(linkId: string) {
-  return useQuery({
-    queryKey: linksKeys.analytics(linkId),
-    queryFn: () => linksApi.getLinkAnalytics(linkId),
-    enabled: !!linkId,
-    staleTime: 60000,
-  });
-}
-
-/**
  * Hook to create a new link
  */
-export function useCreateLink() {
+export function useCreateLink({ showsPlanRefusal = false }: RefusalOptions = {}) {
   const queryClient = useQueryClient();
 
   return useMutation({
     mutationFn: (data: CreateLinkData) => linksApi.createLink(data),
-    onSuccess: (newLink) => {
+    onSuccess: ({ link, duplicate }) => {
       // Invalidate and refetch links
       queryClient.invalidateQueries({ queryKey: linksKeys.lists() });
+
+      if (duplicate) {
+        const address = shortUrlOf(link);
+        toast.info('You already have a link to this address', {
+          description: address,
+          duration: 10000,
+          action: { label: 'Copy', onClick: () => void copyToClipboard(address) },
+        });
+        return;
+      }
 
       // Optimistically add the new link to the cache
       queryClient.setQueryData<PaginatedResponse<Link>>(
@@ -113,7 +137,7 @@ export function useCreateLink() {
           if (!old) return old;
           return {
             ...old,
-            data: [newLink, ...old.data],
+            data: [link, ...old.data],
             total: old.total + 1,
           };
         }
@@ -122,7 +146,8 @@ export function useCreateLink() {
       toast.success('Link created successfully!');
     },
     onError: (error: unknown) => {
-      toast.error(errorMessage(error, 'Failed to create link'));
+      if (showsPlanRefusal && isPlanRefusal(error)) return;
+      reportError(error, 'Failed to create link');
     },
   });
 }
@@ -130,7 +155,7 @@ export function useCreateLink() {
 /**
  * Hook to update a link
  */
-export function useUpdateLink() {
+export function useUpdateLink({ showsPlanRefusal = false }: RefusalOptions = {}) {
   const queryClient = useQueryClient();
 
   return useMutation({
@@ -146,7 +171,8 @@ export function useUpdateLink() {
       toast.success('Link updated successfully!');
     },
     onError: (error: unknown) => {
-      toast.error(errorMessage(error, 'Failed to update link'));
+      if (showsPlanRefusal && isPlanRefusal(error)) return;
+      reportError(error, 'Failed to update link');
     },
   });
 }
@@ -221,7 +247,7 @@ export function useToggleLinkStatus() {
       );
     },
     onError: (error: unknown) => {
-      toast.error(errorMessage(error, 'Failed to update link status'));
+      reportError(error, 'Failed to update link status');
     },
   });
 }
@@ -352,7 +378,7 @@ export function useBulkSetStatus() {
       reportBatch(result, isActive ? 'Activated' : 'Deactivated');
     },
     onError: (error: unknown) => {
-      toast.error(errorMessage(error, 'Failed to update links'));
+      reportError(error, 'Failed to update links');
     },
   });
 }

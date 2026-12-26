@@ -37,7 +37,7 @@ export function Footer() {
               </span>
             </Link>
             <p className="mt-4 max-w-xs text-sm text-muted-foreground leading-relaxed">
-              Professional URL shortening service with powerful analytics, custom domains, and enterprise security.
+              URL shortening with click analytics, QR codes and custom domains.
             </p>
           </div>
 

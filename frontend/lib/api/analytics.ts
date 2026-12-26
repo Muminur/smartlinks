@@ -1,5 +1,6 @@
 import api from '../axios';
 import { downloadFile, type DownloadResult } from '../download';
+import { retentionOf } from '../analytics-retention';
 import type { ApiResponse } from '@/types';
 
 /**
@@ -126,6 +127,33 @@ export interface ReferrerAnalytics {
 export const getReferrerAnalytics = (linkId: string, range: AnalyticsRange) =>
   getForRange<ReferrerAnalytics>(linkId, 'referrers', range);
 
+/**
+ * Clicks by place, most clicks first. A click whose location is unknown is
+ * counted in `totalClicks` only, so the countries need not add up to it.
+ */
+export interface GeographicAnalytics {
+  totalClicks: number;
+  /** At most 250 countries */
+  clicksByCountry: Array<
+    Breakdown & {
+      /** ISO 3166-1 alpha-2 code, as is `countryCode` */
+      country: string;
+      countryCode: string | null;
+      /** Where one of the clicks from this country was located */
+      coordinates: { latitude: number | null; longitude: number | null };
+    }
+  >;
+  /** The 20 regions with the most clicks */
+  clicksByRegion: Array<Breakdown & { country: string | null; region: string }>;
+  /** The 20 cities with the most clicks */
+  clicksByCity: Array<Breakdown & { country: string | null; region: string | null; city: string }>;
+  /** The range the figures cover (ISO), which starts no earlier than the plan's history */
+  dateRange: { startDate: string; endDate: string };
+}
+
+export const getGeographicAnalytics = (linkId: string, range: AnalyticsRange) =>
+  getForRange<GeographicAnalytics>(linkId, 'geographic', range);
+
 /** Hours are UTC. */
 export interface LinkPerformance {
   totalClicks: number;
@@ -137,7 +165,10 @@ export interface LinkPerformance {
   geographicDiversity: { uniqueCountries: number; uniqueRegions: number; uniqueCities: number };
 }
 
-/** For a single link the figures are all-time: that endpoint takes no date range */
+/**
+ * For a single link the endpoint takes no date range: the figures cover the
+ * whole analytics history of the plan.
+ */
 export async function getPerformance(
   linkId: string,
   range: AnalyticsRange
@@ -246,7 +277,8 @@ export interface TrendingLink {
 }
 
 /**
- * Get user analytics summary (for dashboard overview)
+ * Get user analytics summary (for dashboard overview). It takes no date range:
+ * clicks and visitors are counted over the whole analytics history of the plan.
  */
 export async function getUserAnalytics(): Promise<UserAnalyticsResponse> {
   const response = await api.get<ApiResponse<UserAnalyticsResponse>>('/analytics/user');
@@ -257,14 +289,29 @@ export async function getUserAnalytics(): Promise<UserAnalyticsResponse> {
 }
 
 /**
+ * The links with the most growth over a period, measured against the period
+ * before it. `isComparisonCut` says that the history of the plan does not cover
+ * both periods, so the earlier one was counted only in part.
+ */
+export async function getTrending(
+  period: 'day' | 'week' | 'month' = 'week',
+  limit: number = 5
+): Promise<{ links: TrendingLink[]; isComparisonCut: boolean }> {
+  const response = await api.get<ApiResponse<TrendingLink[]>>('/analytics/trending', {
+    params: { period, limit },
+  });
+  return {
+    links: response.data.data ?? [],
+    isComparisonCut: retentionOf(response)?.limited ?? false,
+  };
+}
+
+/**
  * Get trending links for the user
  */
 export async function getTrendingLinks(
   period: 'day' | 'week' | 'month' = 'week',
   limit: number = 5
 ): Promise<TrendingLink[]> {
-  const response = await api.get<ApiResponse<TrendingLink[]>>('/analytics/trending', {
-    params: { period, limit },
-  });
-  return response.data.data ?? [];
+  return (await getTrending(period, limit)).links;
 }

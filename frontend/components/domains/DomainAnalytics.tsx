@@ -16,21 +16,18 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useDomainAnalytics } from '@/hooks/useDomains';
 import type { Domain } from '@/lib/api/domains';
-import { format, subDays } from 'date-fns';
+import { clicksPerVisitor } from '@/lib/utils/clicks-per-visitor';
+import { countryName } from '@/lib/utils/country-name';
+import { format, parseISO } from 'date-fns';
 
 // Dynamically import Recharts components
-const LineChart = dynamic(() => import('recharts').then((mod) => mod.LineChart), { ssr: false });
-const Line = dynamic(() => import('recharts').then((mod) => mod.Line), { ssr: false });
 const AreaChart = dynamic(() => import('recharts').then((mod) => mod.AreaChart), { ssr: false });
 const Area = dynamic(() => import('recharts').then((mod) => mod.Area), { ssr: false });
-const BarChart = dynamic(() => import('recharts').then((mod) => mod.BarChart), { ssr: false });
-const Bar = dynamic(() => import('recharts').then((mod) => mod.Bar), { ssr: false });
 const XAxis = dynamic(() => import('recharts').then((mod) => mod.XAxis), { ssr: false });
 const YAxis = dynamic(() => import('recharts').then((mod) => mod.YAxis), { ssr: false });
 const CartesianGrid = dynamic(() => import('recharts').then((mod) => mod.CartesianGrid), { ssr: false });
 const Tooltip = dynamic(() => import('recharts').then((mod) => mod.Tooltip), { ssr: false });
 const ResponsiveContainer = dynamic(() => import('recharts').then((mod) => mod.ResponsiveContainer), { ssr: false });
-const Legend = dynamic(() => import('recharts').then((mod) => mod.Legend), { ssr: false });
 
 interface DomainAnalyticsProps {
   domain: Domain;
@@ -53,6 +50,36 @@ const CustomTooltip = ({ active, payload }: { active?: boolean; payload?: unknow
   }
   return null;
 };
+
+/** The most frequent sources of one kind, as the server ranked them (at most ten) */
+function SourceList({
+  id,
+  title,
+  entries,
+}: {
+  id: string;
+  title: string;
+  entries: Array<{ name: string; count: number }>;
+}) {
+  return (
+    <div className="space-y-4">
+      <h3 id={id} className="font-semibold">
+        {title}
+      </h3>
+      <ul aria-labelledby={id} className="space-y-4">
+        {entries.map(({ name, count }) => (
+          <li
+            key={name}
+            className="flex items-center justify-between rounded-lg border border-border p-3 transition-all hover:border-orange-500/50"
+          >
+            <span className="mr-3 flex-1 truncate text-sm font-medium">{name}</span>
+            <span className="font-bold text-orange-600">{count.toLocaleString()}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 export function DomainAnalytics({ domain, startDate, endDate }: DomainAnalyticsProps) {
   const { data: analytics, isLoading, error } = useDomainAnalytics(
@@ -106,9 +133,9 @@ export function DomainAnalytics({ domain, startDate, endDate }: DomainAnalyticsP
     return null;
   }
 
-  // Format chart data
+  // Format chart data. The days are calendar days, shown as they are named.
   const chartData = analytics.clickTrend.map((item) => ({
-    date: format(new Date(item.date), 'MMM dd'),
+    date: format(parseISO(item.date), 'MMM dd'),
     clicks: item.count,
   }));
 
@@ -116,7 +143,10 @@ export function DomainAnalytics({ domain, startDate, endDate }: DomainAnalyticsP
     <div className="space-y-6">
       {/* Stats Cards */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-        <Card className="border-orange-500/20 bg-gradient-to-br from-orange-500/5 to-orange-500/10 hover:shadow-lg transition-all duration-300">
+        <Card
+          data-testid="stat"
+          className="border-orange-500/20 bg-gradient-to-br from-orange-500/5 to-orange-500/10 hover:shadow-lg transition-all duration-300"
+        >
           <CardContent className="pt-6">
             <div className="flex items-center justify-between">
               <div>
@@ -132,7 +162,10 @@ export function DomainAnalytics({ domain, startDate, endDate }: DomainAnalyticsP
           </CardContent>
         </Card>
 
-        <Card className="border-blue-500/20 bg-gradient-to-br from-blue-500/5 to-blue-500/10 hover:shadow-lg transition-all duration-300">
+        <Card
+          data-testid="stat"
+          className="border-blue-500/20 bg-gradient-to-br from-blue-500/5 to-blue-500/10 hover:shadow-lg transition-all duration-300"
+        >
           <CardContent className="pt-6">
             <div className="flex items-center justify-between">
               <div>
@@ -148,16 +181,20 @@ export function DomainAnalytics({ domain, startDate, endDate }: DomainAnalyticsP
           </CardContent>
         </Card>
 
-        <Card className="border-purple-500/20 bg-gradient-to-br from-purple-500/5 to-purple-500/10 hover:shadow-lg transition-all duration-300">
+        {/* Clicks are the only thing counted: there are no impressions to set them against */}
+        <Card
+          data-testid="stat"
+          className="border-purple-500/20 bg-gradient-to-br from-purple-500/5 to-purple-500/10 hover:shadow-lg transition-all duration-300"
+        >
           <CardContent className="pt-6">
             <div className="flex items-center justify-between">
               <div>
-                <p className="text-sm font-medium text-muted-foreground">Avg. CTR</p>
+                <p className="text-sm font-medium text-muted-foreground">Clicks per visitor</p>
                 <p className="mt-2 text-3xl font-bold text-purple-600">
-                  {analytics.totalClicks > 0
-                    ? ((analytics.uniqueVisitors / analytics.totalClicks) * 100).toFixed(1)
-                    : '0'}
-                  %
+                  {clicksPerVisitor(analytics.totalClicks, analytics.uniqueVisitors)}
+                </p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Total clicks divided by unique visitors
                 </p>
               </div>
               <div className="rounded-lg bg-purple-100 p-3 dark:bg-purple-950">
@@ -286,52 +323,25 @@ export function DomainAnalytics({ domain, startDate, endDate }: DomainAnalyticsP
               </CardDescription>
             </CardHeader>
             <CardContent>
-              {(!analytics.referrers || analytics.referrers.length === 0) &&
-              (!analytics.countries || analytics.countries.length === 0) ? (
+              {analytics.referrers.length === 0 && analytics.countries.length === 0 ? (
                 <div className="flex h-[300px] items-center justify-center text-muted-foreground">
-                  <p>Traffic source data not available</p>
+                  <p>No visits in this period</p>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
-                  {/* Referrers */}
-                  {analytics.referrers && analytics.referrers.length > 0 && (
-                    <div className="space-y-4">
-                      <h3 className="font-semibold">Top Referrers</h3>
-                      {analytics.referrers.slice(0, 5).map((referrer, index) => (
-                        <div
-                          key={index}
-                          className="flex items-center justify-between rounded-lg border border-border p-3 transition-all hover:border-orange-500/50"
-                        >
-                          <span className="text-sm font-medium truncate flex-1 mr-3">
-                            {referrer.source || 'Direct'}
-                          </span>
-                          <span className="font-bold text-orange-600">
-                            {referrer.count.toLocaleString()}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {/* Countries */}
-                  {analytics.countries && analytics.countries.length > 0 && (
-                    <div className="space-y-4">
-                      <h3 className="font-semibold">Top Countries</h3>
-                      {analytics.countries.slice(0, 5).map((country, index) => (
-                        <div
-                          key={index}
-                          className="flex items-center justify-between rounded-lg border border-border p-3 transition-all hover:border-orange-500/50"
-                        >
-                          <span className="text-sm font-medium">
-                            {country.country || 'Unknown'}
-                          </span>
-                          <span className="font-bold text-orange-600">
-                            {country.count.toLocaleString()}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                  <SourceList
+                    id="domain-top-referrers"
+                    title="Top Referrers"
+                    entries={analytics.referrers.map(({ source, count }) => ({ name: source, count }))}
+                  />
+                  <SourceList
+                    id="domain-top-countries"
+                    title="Top Countries"
+                    entries={analytics.countries.map(({ country, count }) => ({
+                      name: countryName(country),
+                      count,
+                    }))}
+                  />
                 </div>
               )}
             </CardContent>

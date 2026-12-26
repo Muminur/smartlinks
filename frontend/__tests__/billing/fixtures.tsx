@@ -35,7 +35,6 @@ export function makePlan(tier: Tier, overrides: Partial<Plan> = {}): Plan {
       whiteLabel: false,
       prioritySupport: false,
     },
-    limits: { maxLinksPerDay: 10, maxApiCalls: 100, maxTeamSize: 1 },
     ...overrides,
   };
 }
@@ -56,8 +55,20 @@ export function makeSubscription(tier: Tier, overrides: Partial<Subscription> = 
     scheduledPlan: null,
     daysRemaining: isPaid ? 22 : 0,
     isExpiringSoon: false,
+    endedPlan: null,
     ...overrides,
   };
+}
+
+/**
+ * What the server reports once access to a paid plan is over: the free plan
+ * in force, with the plan that ended beside it.
+ */
+export function makeEndedSubscription(wasTrial = false): Subscription {
+  return makeSubscription('free', {
+    startDate: '2026-12-10T12:00:00.000Z',
+    endedPlan: { plan: 'pro', name: 'Pro', endedAt: '2026-12-10T12:00:00.000Z', wasTrial },
+  });
 }
 
 export const usage: Usage = {

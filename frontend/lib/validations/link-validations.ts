@@ -19,6 +19,8 @@ export const createLinkSchema = z.object({
       },
       { message: 'URL must use HTTP or HTTPS protocol' }
     ),
+  // Hostname of a custom domain; empty for the service's own domain
+  domain: z.string().optional(),
   customSlug: z
     .string()
     .min(3, 'Custom slug must be at least 3 characters')

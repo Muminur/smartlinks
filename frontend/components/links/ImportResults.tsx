@@ -1,4 +1,5 @@
 import { Alert } from '@/components/ui/Alert';
+import { PlansLink } from '@/components/billing/PlanRefusalNotice';
 import { summariseImport, type ImportReport, type ImportRow } from '@/lib/import-links';
 
 const LABELS: Record<ImportRow['status'], string> = {
@@ -17,6 +18,7 @@ export function ImportResults({ report }: { report: ImportReport }) {
       <Alert variant={complete ? 'success' : 'error'}>
         <p className="font-medium">{summariseImport(report)}</p>
         {report.stopped && <p className="mt-1 text-sm">Import stopped: {report.stopped}</p>}
+        {report.stoppedByPlan && <PlansLink className="mt-2 inline-block" />}
       </Alert>
       <ul aria-label="Import results" className="max-h-60 overflow-y-auto rounded-lg border text-sm">
         {report.rows.map((row) => (

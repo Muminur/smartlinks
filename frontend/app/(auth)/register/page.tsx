@@ -14,10 +14,16 @@ import { Alert } from '@/components/ui/Alert';
 import { registerSchema, type RegisterFormData } from '@/lib/validations/auth';
 import { OAUTH_RETURN_KEY } from '@/lib/utils/safe-redirect';
 import { authApi } from '@/lib/api/auth';
+import { useIsRegistrationOpen, useSiteSettingsStore } from '@/stores/site-settings-store';
+
+const CLOSED = 'Registration is closed at the moment.';
 
 function RegisterForm() {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
+  // What the server said when it refused a registration because none are accepted
+  const [closedMessage, setClosedMessage] = useState<string | null>(null);
+  const registrationOpen = useIsRegistrationOpen();
   const [success, setSuccess] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
 
@@ -62,11 +68,14 @@ function RegisterForm() {
       }
     } catch (err: unknown) {
       // The API client rejects with a plain { message, code, status } object
-      const error = err as { message?: string };
-      setError(
-        error.message ||
-          'An error occurred. Please try again.'
-      );
+      const error = err as { message?: string; code?: string };
+      if (error.code === 'REGISTRATION_CLOSED') {
+        setClosedMessage(error.message || CLOSED);
+        // The rest of the site should stop inviting people too
+        useSiteSettingsStore.getState().requestRefresh();
+      } else {
+        setError(error.message || 'An error occurred. Please try again.');
+      }
     } finally {
       setIsLoading(false);
     }
@@ -111,6 +120,29 @@ function RegisterForm() {
             </p>
           </div>
         </div>
+      </div>
+    );
+  }
+
+  if (closedMessage || !registrationOpen) {
+    return (
+      <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl p-8 border border-gray-100 dark:border-gray-800">
+        <h2 className="text-3xl font-black text-gray-900 dark:text-white tracking-tight">
+          Registration is closed
+        </h2>
+        <p className="mt-4 text-base text-gray-700 dark:text-gray-300">{closedMessage ?? CLOSED}</p>
+        <p className="mt-2 text-base text-gray-700 dark:text-gray-300">
+          New accounts cannot be created, by email or with Google or GitHub. If you already have
+          an account, you can sign in as before.
+        </p>
+        <p className="mt-8">
+          <Link
+            href="/login"
+            className="font-semibold text-orange-600 hover:text-orange-700 dark:text-orange-500 dark:hover:text-orange-400 transition-colors"
+          >
+            Sign in
+          </Link>
+        </p>
       </div>
     );
   }

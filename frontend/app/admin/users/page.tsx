@@ -201,7 +201,15 @@ export default function AdminUsersPage() {
                   {humanize(user.role)}
                   {user._id === ownId && ' (you)'}
                 </TableCell>
-                <TableCell>{humanize(user.plan.type)}</TableCell>
+                {/* The plan in force, which is also what the filter and the overview go by */}
+                <TableCell data-testid="plan">
+                  {humanize(user.effectivePlan.type)}
+                  {user.effectivePlan.isExpired && (
+                    <span className="block whitespace-nowrap text-xs text-muted-foreground">
+                      {humanize(user.plan.type)} plan ended
+                    </span>
+                  )}
+                </TableCell>
                 <TableCell>{formatNumber(user.quota.linksCreated)}</TableCell>
                 <TableCell>
                   <StatusBadge tone={user.isBanned ? 'bad' : 'good'}>

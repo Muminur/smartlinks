@@ -14,6 +14,8 @@ import {
 import { isAccountAnalyticsTimeout } from '@/lib/query-retry';
 import { errorWithWait } from '@/lib/utils/format-wait';
 import { getLinkSummary, getUserAnalytics } from '@/lib/api/analytics';
+import { historyLabel } from '@/lib/analytics-retention';
+import { usePlanHistory } from '@/hooks/usePlanHistory';
 import type { DateRange } from '@/types/analytics';
 
 interface OverviewCardsProps {
@@ -67,6 +69,7 @@ function MetricCard({ title, value, icon, description, isLoading }: MetricCardPr
 
 export default function OverviewCards({ linkId, dateRange }: OverviewCardsProps) {
   const isAllLinks = linkId === 'all';
+  const history = usePlanHistory();
   const { data, isLoading, error } = useQuery({
     queryKey: ['analytics-summary', linkId, dateRange],
     queryFn: async () => {
@@ -103,8 +106,8 @@ export default function OverviewCards({ linkId, dateRange }: OverviewCardsProps)
     );
   }
 
-  // The all-links endpoint has no date filter
-  const period = isAllLinks ? 'all time' : 'in the selected period';
+  // The all-links endpoint has no date filter: it counts over the history of the plan
+  const period = isAllLinks ? historyLabel(history) : 'in the selected period';
 
   const metrics = [
     {
@@ -141,7 +144,7 @@ export default function OverviewCards({ linkId, dateRange }: OverviewCardsProps)
       title: data?.extra.title ?? (isAllLinks ? 'Total Links' : 'Top Referrer'),
       value: data?.extra.value ?? 'N/A',
       icon: <Link2 className="h-4 w-4 text-muted-foreground" />,
-      description: period,
+      description: isAllLinks ? 'in your account' : period,
     },
   ];
 

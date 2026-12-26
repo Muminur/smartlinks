@@ -7,7 +7,10 @@ import { Button } from '@/components/ui/Button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ArrowLeft, BarChart3, Users, Globe2, Monitor, Link2, ExternalLink } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { getLinkById, getLinkAnalytics } from '@/lib/api/links';
+import { getLinkById } from '@/lib/api/links';
+import { getLinkSummary } from '@/lib/api/analytics';
+import { shortUrlOf } from '@/lib/link-url';
+import { HistoryReach } from '@/components/analytics/HistoryReach';
 import ClicksChart from '@/components/analytics/ClicksChart';
 import DeviceStatsCharts from '@/components/analytics/DeviceStatsCharts';
 import ReferrerTable from '@/components/analytics/ReferrerTable';
@@ -22,6 +25,7 @@ export default function LinkAnalyticsPage({ params }: PageProps) {
   const { id } = use(params);
   const router = useRouter();
 
+  // Everything on the page covers these 30 days, which every plan includes.
   // Held in state: a new object on every render would mean a new query key
   const [dateRange] = useState<DateRange>(() => ({
     start: subDays(new Date(), 30),
@@ -38,8 +42,8 @@ export default function LinkAnalyticsPage({ params }: PageProps) {
 
   // Fetch analytics
   const { data: analytics, isLoading: analyticsLoading } = useQuery({
-    queryKey: ['analytics', id],
-    queryFn: () => getLinkAnalytics(id),
+    queryKey: ['analytics', id, dateRange],
+    queryFn: () => getLinkSummary(id, dateRange),
     enabled: !!id,
   });
 
@@ -85,9 +89,10 @@ export default function LinkAnalyticsPage({ params }: PageProps) {
             <Link2 className="h-4 w-4" />
             <span className="font-mono text-sm">{link.slug}</span>
             <a
-              href={link.shortUrl}
+              href={shortUrlOf(link)}
               target="_blank"
               rel="noopener noreferrer"
+              aria-label={`Open ${shortUrlOf(link)} in a new tab`}
               className="inline-flex items-center gap-1 text-primary hover:underline"
             >
               <ExternalLink className="h-3 w-3" />
@@ -113,11 +118,16 @@ export default function LinkAnalyticsPage({ params }: PageProps) {
         </CardContent>
       </Card>
 
+      <div className="space-y-1">
+        <p className="text-sm text-muted-foreground">Figures for the last 30 days.</p>
+        <HistoryReach />
+      </div>
+
       {/* Stats Cards */}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-            <CardTitle className="text-sm font-medium">Total Clicks</CardTitle>
+            <CardTitle className="text-sm font-medium">Clicks</CardTitle>
             <BarChart3 className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
           <CardContent>

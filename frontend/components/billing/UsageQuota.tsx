@@ -12,6 +12,7 @@ import {
   type QuotaWarning,
   type Usage,
 } from '@/lib/api/billing';
+import { UNLIMITED } from '@/lib/constants';
 import { cn } from '@/lib/utils';
 
 export interface UsageQuotaProps {
@@ -23,8 +24,8 @@ export interface UsageQuotaProps {
 }
 
 const metrics = [
-  { type: 'links', label: 'Links', icon: Link2 },
-  { type: 'clicks', label: 'Clicks', icon: MousePointerClick },
+  { type: 'links', label: 'Active links', icon: Link2 },
+  { type: 'clicks', label: 'Tracked clicks', icon: MousePointerClick },
   { type: 'domains', label: 'Custom domains', icon: Globe },
 ] as const;
 
@@ -46,13 +47,13 @@ function UsageMeter({
   warning?: QuotaWarning;
 }) {
   const { used, limit } = metric;
+  const unlimited = limit === UNLIMITED;
   const percentage = Number.isFinite(metric.percentage)
     ? Math.round(Math.min(100, Math.max(0, metric.percentage)))
     : 0;
-  const amount =
-    limit === -1
-      ? `${used.toLocaleString('en-US')} used`
-      : `${used.toLocaleString('en-US')} of ${formatLimit(limit)}`;
+  const amount = unlimited
+    ? `${used.toLocaleString('en-US')} used`
+    : `${used.toLocaleString('en-US')} of ${formatLimit(limit)}`;
 
   return (
     <div className="space-y-2 rounded-lg border border-border p-4">
@@ -68,7 +69,7 @@ function UsageMeter({
         )}
       </div>
       <p className="text-sm text-muted-foreground">{amount}</p>
-      {limit === -1 ? (
+      {unlimited ? (
         <p className="text-sm font-medium text-foreground">Unlimited</p>
       ) : limit === 0 ? (
         <p className="text-sm font-medium text-foreground">Not included in your plan</p>

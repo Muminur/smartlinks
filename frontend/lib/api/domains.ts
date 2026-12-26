@@ -1,5 +1,13 @@
 import api from '../axios';
+import { downloadFile, type DownloadResult } from '../download';
 import type { ApiResponse, PaginatedResponse } from '@/types';
+
+/** The owner's offer to hand a domain to whoever holds an email address */
+export interface TransferOffer {
+  toEmail: string;
+  offeredAt: string;
+  expiresAt: string;
+}
 
 /**
  * Domain types
@@ -10,8 +18,13 @@ export interface Domain {
   domain: string;
   /** Derived from isVerified and isActive: the backend stores no status field */
   status: 'pending' | 'verified' | 'inactive';
-  verificationMethod: 'dns' | 'http' | 'email';
+  /** `email` only on domains added before the API stopped accepting that method */
+  verificationMethod: 'dns' | 'http' | 'meta' | 'email';
   verificationToken: string;
+  /** The tag for verification by meta tag, as it goes into the page */
+  verificationMetaTag: string;
+  /** Set while an offer is open; an offer that has run out reads as none */
+  pendingTransfer: TransferOffer | null;
   dnsRecords: {
     type: 'A' | 'CNAME' | 'TXT';
     name: string;
@@ -19,9 +32,18 @@ export interface Domain {
     verified: boolean;
     lastChecked?: string;
   }[];
-  sslStatus?: 'active' | 'expired';
-  /** The stored setting, which stays on when the certificate has expired */
+  /**
+   * What is on record from the last certificate check; nothing looks at the
+   * certificate in between. `valid`: that check found a certificate that is
+   * valid for the domain. `stale`: it did, but the certificate it found has run
+   * out since, so only a new check can tell. `expired`: the certificate on
+   * record has run out and no check has found a valid one since. Absent: no
+   * check has found a valid certificate.
+   */
+  sslStatus?: 'valid' | 'stale' | 'expired';
+  /** On exactly when the last check found a certificate that is valid for the domain */
   sslEnabled?: boolean;
+  /** When the certificate on record runs out */
   sslExpiresAt?: string;
   createdAt: string;
   updatedAt: string;
@@ -37,31 +59,51 @@ export interface DomainFilters {
 
 export interface AddDomainData {
   domain: string;
-  verificationMethod: 'dns' | 'http';
+  verificationMethod: 'dns' | 'http' | 'meta';
 }
 
-export interface SSLCertificateInfo {
-  issuer: string;
-  subject: string;
-  validFrom: string;
-  validTo: string;
-  serialNumber?: string;
-  fingerprint?: string;
-  alternativeNames: string[];
+/** The three things that make a certificate one that browsers accept for a hostname */
+export interface CertificateChecks {
+  /** Today lies within the dates of the certificate */
+  withinDates: boolean;
+  /** The certificate lists the hostname, wildcards included */
+  matchesHostname: boolean;
+  /** The certificate leads to a certificate authority in the server's root store */
+  trusted: boolean;
 }
 
-export interface SSLExpirationInfo {
-  expiring: boolean;
-  hasSSL: boolean;
-  daysUntilExpiration?: number;
+/** What the server found when it connected to a domain over HTTPS */
+export interface CertificateCheck {
+  /** All three checks hold */
+  valid: boolean;
+  /** Which of the three hold; absent when no certificate could be read */
+  checks?: CertificateChecks;
+  issuer?: string;
+  /** The common name of the certificate */
+  subject?: string;
+  /** The hostnames the certificate is for */
+  names?: string[];
+  validFrom?: string;
   expiresAt?: string;
-  autoRenewEnabled?: boolean;
-  message: string;
+  expired?: boolean;
+  selfSigned?: boolean;
+  /** For the owner of the domain: one sentence for each check that does not hold */
+  message?: string;
+  /** Set when no certificate could be read */
+  error?: string;
+  /** What the domain has on record after this check: on exactly when `valid` */
+  sslEnabled: boolean;
 }
 
-export interface UpdateDomainData {
-  sslEnabled?: boolean;
-  isActive?: boolean;
+/** A transfer offer as the account it was made to sees it */
+export interface IncomingTransfer {
+  domainId: string;
+  domain: string;
+  from: { name: string; email: string };
+  offeredAt: string;
+  expiresAt: string;
+  /** The owner's links on the hostname, which move along with it */
+  links: { total: number; active: number };
 }
 
 /** A domain as the backend serialises it */
@@ -75,15 +117,13 @@ interface ApiDomain extends Omit<Domain, 'status' | 'sslStatus' | 'sslExpiresAt'
 
 function toDomain(raw: ApiDomain): Domain {
   const expiresAt = raw.sslCertificate?.expiresAt ?? undefined;
+  const ranOut = expiresAt !== undefined && new Date(expiresAt) < new Date();
+  const whenOn = ranOut ? 'stale' : 'valid';
+  const whenOff = ranOut ? 'expired' : undefined;
   return {
     ...raw,
     status: !raw.isVerified ? 'pending' : raw.isActive ? 'verified' : 'inactive',
-    sslStatus:
-      expiresAt && new Date(expiresAt) < new Date()
-        ? 'expired'
-        : raw.sslEnabled
-          ? 'active'
-          : undefined,
+    sslStatus: raw.sslEnabled ? whenOn : whenOff,
     sslExpiresAt: expiresAt,
     verifiedAt: raw.lastVerifiedAt ?? undefined,
   };
@@ -220,14 +260,80 @@ export async function getDomainStatus(id: string): Promise<{
 }
 
 /**
- * Update domain settings
+ * Connects to the domain over HTTPS and reports whether the certificate that
+ * answers is valid for it. The server records the outcome, which is what the
+ * domain list shows afterwards: a check that fails clears an earlier success.
  */
-export async function updateDomain(
+export async function checkCertificate(id: string): Promise<CertificateCheck> {
+  const response = await api.post<
+    ApiResponse<{ domain: string; sslEnabled: boolean; ssl: Omit<CertificateCheck, 'sslEnabled'> }>
+  >(`/domains/${id}/ssl/validate`);
+  if (!response.data.success || !response.data.data) {
+    throw new Error(response.data.error?.message || 'Failed to check the certificate');
+  }
+  const { ssl, sslEnabled } = response.data.data;
+  return { ...ssl, sslEnabled };
+}
+
+/**
+ * Offers a verified domain to the account with an email address. The answer is
+ * the same whether or not that address has an account.
+ * @returns The domain with its open offer, and the server's confirmation
+ */
+export async function offerTransfer(
   id: string,
-  data: UpdateDomainData
-): Promise<Domain> {
-  const response = await api.put(`/domains/${id}`, data);
-  return domainFrom(response.data, 'Failed to update domain');
+  email: string
+): Promise<{ domain: Domain; message: string }> {
+  const response = await api.post(`/domains/${id}/transfer-offer`, { email });
+  return {
+    domain: domainFrom(response.data, 'Failed to offer the domain'),
+    message: response.data.message ?? '',
+  };
+}
+
+/** Withdraws the owner's transfer offer */
+export async function cancelTransferOffer(id: string): Promise<Domain> {
+  const response = await api.delete(`/domains/${id}/transfer-offer`);
+  return domainFrom(response.data, 'Failed to cancel the transfer offer');
+}
+
+/**
+ * The open offers made to the caller's email address. An account whose address
+ * is not verified is shown none.
+ */
+export async function getIncomingTransfers(): Promise<{
+  emailVerified: boolean;
+  transfers: IncomingTransfer[];
+}> {
+  const response = await api.get<
+    ApiResponse<{ emailVerified: boolean; transfers: IncomingTransfer[] }>
+  >('/domains/transfers/incoming');
+  if (!response.data.success || !response.data.data) {
+    throw new Error(response.data.error?.message || 'Failed to fetch transfer offers');
+  }
+  return response.data.data;
+}
+
+/** Accepts an offer: the domain and the links on it become the caller's */
+export async function acceptTransfer(
+  domainId: string
+): Promise<{ domain: Domain; movedLinks: number }> {
+  const response = await api.post<ApiResponse<{ domain: ApiDomain; movedLinks: number }>>(
+    `/domains/transfers/${domainId}/accept`
+  );
+  if (!response.data.success || !response.data.data) {
+    throw new Error(response.data.error?.message || 'Failed to accept the transfer');
+  }
+  const { domain, movedLinks } = response.data.data;
+  return { domain: toDomain(domain), movedLinks };
+}
+
+/** Turns an offer down; the domain stays with its owner */
+export async function declineTransfer(domainId: string): Promise<void> {
+  const response = await api.post<ApiResponse<void>>(`/domains/transfers/${domainId}/decline`);
+  if (!response.data.success) {
+    throw new Error(response.data.error?.message || 'Failed to decline the transfer');
+  }
 }
 
 /**
@@ -241,15 +347,19 @@ export interface DomainAnalytics {
     clicks: number;
     slug: string;
   }>;
+  /** One entry per UTC day with clicks */
   clickTrend: Array<{
+    /** YYYY-MM-DD */
     date: string;
     count: number;
   }>;
-  referrers?: Array<{
+  /** The ten hostnames most visitors came from; "Direct" stands for none */
+  referrers: Array<{
     source: string;
     count: number;
   }>;
-  countries?: Array<{
+  /** The ten most frequent countries; "Unknown" stands for none */
+  countries: Array<{
     country: string;
     count: number;
   }>;
@@ -277,32 +387,15 @@ export async function getDomainAnalytics(
   return response.data.data;
 }
 
-/**
- * Get SSL certificate information
- */
-export async function getSSLInfo(id: string): Promise<SSLCertificateInfo> {
-  const response = await api.get<ApiResponse<{ domain: string; sslInfo: SSLCertificateInfo }>>(
-    `/domains/${id}/ssl/info`
+/** The clicks on a domain's links as a CSV or JSON file, at most 50,000 of them */
+export function exportDomainAnalytics(
+  id: string,
+  format: 'csv' | 'json',
+  range: { start: Date; end: Date }
+): Promise<DownloadResult> {
+  return downloadFile(
+    `/domains/${id}/analytics/export/${format}`,
+    { startDate: range.start.toISOString(), endDate: range.end.toISOString() },
+    `analytics-domain.${format}`
   );
-
-  if (!response.data.success || !response.data.data) {
-    throw new Error(response.data.error?.message || 'Failed to fetch SSL info');
-  }
-
-  return response.data.data.sslInfo;
-}
-
-/**
- * Check SSL certificate expiration
- */
-export async function getSSLExpiration(id: string): Promise<SSLExpirationInfo> {
-  const response = await api.get<ApiResponse<SSLExpirationInfo>>(
-    `/domains/${id}/ssl/expiration`
-  );
-
-  if (!response.data.success || !response.data.data) {
-    throw new Error(response.data.error?.message || 'Failed to check SSL expiration');
-  }
-
-  return response.data.data;
 }

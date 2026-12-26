@@ -2,7 +2,12 @@ import type { ReactElement } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render } from '@testing-library/react';
 import { useAuthStore } from '@/stores/auth-store';
-import type { AdminLink, AdminUser } from '@/types/admin';
+import type {
+  AdminLink,
+  AdminUser,
+  AdminUserDetail,
+  AdminUserRow,
+} from '@/types/admin';
 import type { User } from '@/types';
 
 export const OWN_ID = 'a'.repeat(24);
@@ -55,18 +60,51 @@ export const makeUser = (fields: Partial<AdminUser> = {}): AdminUser => ({
   name: 'Bob',
   role: 'user',
   plan: { type: 'free', autoRenew: false },
-  quota: {
-    linksCreated: 3,
-    linksLimit: 50,
-    clicksTracked: 0,
-    clicksLimit: 1000,
-    domainsUsed: 0,
-    domainsLimit: 0,
-  },
+  quota: { linksCreated: 3 },
   emailVerified: true,
   isBanned: false,
   lastLogin: null,
   createdAt: '2026-01-15T12:00:00.000Z',
+  ...fields,
+});
+
+/** What GET /api/admin/users/:id answers for an account on a running Pro plan */
+export const makeUserDetail = (
+  fields: Partial<AdminUserDetail> = {}
+): AdminUserDetail => ({
+  user: makeUser({
+    plan: {
+      type: 'pro',
+      startDate: '2026-12-01T00:00:00.000Z',
+      endDate: '2027-01-01T00:00:00.000Z',
+      autoRenew: true,
+    },
+  }),
+  stats: { links: 12, clicks: 3456 },
+  plan: {
+    type: 'pro',
+    storedType: 'pro',
+    isExpired: false,
+    startDate: '2026-12-01T00:00:00.000Z',
+    endDate: '2027-01-01T00:00:00.000Z',
+    autoRenew: true,
+  },
+  usage: {
+    links: { used: 8, limit: 5000, percentage: 0 },
+    clicks: { used: 420, limit: 100000, percentage: 0 },
+    domains: { used: 1, limit: 3, percentage: 33 },
+    periodStart: '2026-12-01T00:00:00.000Z',
+    periodEnd: '2027-01-01T00:00:00.000Z',
+    nextBillingDate: '2027-01-01T00:00:00.000Z',
+    daysRemaining: 6,
+  },
+  ...fields,
+});
+
+/** A row of GET /api/admin/users: the account, and the plan in force */
+export const makeUserRow = (fields: Partial<AdminUserRow> = {}): AdminUserRow => ({
+  ...makeUser(),
+  effectivePlan: { type: 'free', isExpired: false },
   ...fields,
 });
 

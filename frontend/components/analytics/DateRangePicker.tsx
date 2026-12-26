@@ -12,6 +12,8 @@ import { CalendarIcon } from 'lucide-react';
 import { format, subDays, startOfMonth, endOfMonth, startOfDay, endOfDay } from 'date-fns';
 import type { DateRange } from '@/types/analytics';
 import { cn } from '@/lib/utils';
+import { usePlanHistory } from '@/hooks/usePlanHistory';
+import { HistoryReach } from './HistoryReach';
 
 interface DateRangePickerProps {
   value: DateRange;
@@ -32,6 +34,12 @@ export default function DateRangePicker({ value, onChange }: DateRangePickerProp
     from: value.start,
     to: value.end,
   });
+  const earliest = usePlanHistory()?.earliest;
+
+  // A range never starts before the analytics history of the plan: the server
+  // would answer with less than was asked for. The first day of the history
+  // begins part way through a local day, so that day counts from that moment.
+  const withinHistory = (start: Date) => (earliest && start < earliest ? earliest : start);
 
   // The calendar starts from the range in use each time it opens: a preset may
   // have replaced it, or an earlier pick may have been abandoned
@@ -43,7 +51,7 @@ export default function DateRangePicker({ value, onChange }: DateRangePickerProp
   const handlePresetClick = (preset: typeof PRESETS[0]) => {
     const dates = preset.getDates();
     onChange({
-      start: dates.start,
+      start: withinHistory(dates.start),
       end: dates.end,
       preset: preset.value,
     });
@@ -53,7 +61,7 @@ export default function DateRangePicker({ value, onChange }: DateRangePickerProp
   const handleApply = () => {
     if (tempRange.from && tempRange.to) {
       onChange({
-        start: tempRange.from,
+        start: withinHistory(tempRange.from),
         end: tempRange.to,
         preset: 'custom',
       });
@@ -109,10 +117,18 @@ export default function DateRangePicker({ value, onChange }: DateRangePickerProp
             <Calendar
               mode="range"
               selected={tempRange.from && tempRange.to ? tempRange as { from: Date; to: Date } : undefined}
-              onSelect={(range) => setTempRange(range || {})}
+              // The calendar gives days at midnight: the range runs to the end of its last day
+              onSelect={(range) =>
+                setTempRange(range ? { from: range.from, to: range.to && endOfDay(range.to) } : {})
+              }
               numberOfMonths={2}
-              disabled={{ after: new Date() }}
+              defaultMonth={tempRange.from}
+              startMonth={earliest}
+              endMonth={new Date()}
+              disabled={[{ after: new Date() }, ...(earliest ? [{ before: earliest }] : [])]}
             />
+
+            <HistoryReach className="mt-3 max-w-xs sm:max-w-none" />
 
             <div className="flex gap-2 mt-4 justify-end">
               <Button variant="outline" size="sm" onClick={handleCancel}>

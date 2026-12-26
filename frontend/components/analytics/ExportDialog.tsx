@@ -13,18 +13,22 @@ import { Button } from '@/components/ui/Button';
 import { Label } from '@/components/ui/label';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Download, FileJson, FileSpreadsheet } from 'lucide-react';
-import { exportAnalytics } from '@/lib/api/analytics';
-import { exportNotice } from '@/lib/download';
+import { exportNotice, type DownloadResult } from '@/lib/download';
 import { errorWithWait } from '@/lib/utils/format-wait';
+import { cutNotice } from '@/lib/analytics-retention';
+import { HistoryCut } from './HistoryReach';
 import type { DateRange } from '@/types/analytics';
 import { format as formatDate } from 'date-fns';
 import { toast } from 'sonner';
 
+type ExportFormat = 'csv' | 'json';
+
 interface ExportDialogProps {
   open: boolean;
   onClose: () => void;
-  linkId: string;
   dateRange: DateRange;
+  /** Fetches and saves the file: the clicks of what the page around the dialog shows */
+  download: (format: ExportFormat, range: DateRange) => Promise<DownloadResult>;
 }
 
 const EXPORT_FORMATS = [
@@ -32,17 +36,23 @@ const EXPORT_FORMATS = [
   { value: 'json', label: 'JSON', icon: FileJson },
 ] as const;
 
-export default function ExportDialog({ open, onClose, linkId, dateRange }: ExportDialogProps) {
-  const [format, setFormat] = useState<'csv' | 'json'>('csv');
+export default function ExportDialog({ open, onClose, dateRange, download }: ExportDialogProps) {
+  const [format, setFormat] = useState<ExportFormat>('csv');
   const [isExporting, setIsExporting] = useState(false);
 
   const handleExport = async () => {
     setIsExporting(true);
 
     try {
-      const notice = exportNotice(await exportAnalytics(linkId, format, dateRange), 'clicks');
-      if (notice.complete) toast.success(notice.message);
-      else toast.warning(notice.message, { duration: Infinity });
+      const result = await download(format, dateRange);
+      const notice = exportNotice(result, 'clicks');
+      // The file starts where the history of the plan starts, later than the range
+      const cut = result.retention?.limited ? cutNotice(result.retention) : null;
+      if (notice.complete && !cut) toast.success(notice.message);
+      else {
+        const message = cut ? `${notice.message.replace(/\.$/, '')}. ${cut}` : notice.message;
+        toast.warning(message, { duration: Infinity });
+      }
       onClose();
     } catch (error) {
       toast.error(errorWithWait(error, 'Failed to export analytics. Please try again.'));
@@ -62,11 +72,13 @@ export default function ExportDialog({ open, onClose, linkId, dateRange }: Expor
           </DialogDescription>
         </DialogHeader>
 
+        <HistoryCut start={dateRange.start} />
+
         <div className="space-y-6 py-4">
           {/* Export Format */}
           <div className="space-y-3">
             <Label id="analytics-export-format">Export Format</Label>
-            <RadioGroup aria-labelledby="analytics-export-format" value={format} onValueChange={(value: 'csv' | 'json') => setFormat(value)}>
+            <RadioGroup aria-labelledby="analytics-export-format" value={format} onValueChange={(value: ExportFormat) => setFormat(value)}>
               {EXPORT_FORMATS.map((fmt) => (
                 <div key={fmt.value} className="flex items-center space-x-2">
                   <RadioGroupItem value={fmt.value} id={fmt.value} />

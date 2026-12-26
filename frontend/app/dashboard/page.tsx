@@ -8,6 +8,9 @@ import { StatsCard } from '@/components/dashboard/widgets/StatsCard';
 import { ChartSkeleton } from '@/components/ui/ChartSkeleton';
 import { useAuthStore } from '@/stores/auth-store';
 import { getUserAnalytics } from '@/lib/api/analytics';
+import { historyLabel } from '@/lib/analytics-retention';
+import { usePlanHistory } from '@/hooks/usePlanHistory';
+import { clicksPerVisitor } from '@/lib/utils/clicks-per-visitor';
 import { errorWithWait } from '@/lib/utils/format-wait';
 import { announceToScreenReader } from '@/lib/accessibility';
 
@@ -49,6 +52,8 @@ function formatNumber(num: number): string | number {
 
 export default function DashboardPage() {
   const { user } = useAuthStore();
+  // Clicks and visitors are counted over the analytics history of the plan
+  const clicksPeriod = historyLabel(usePlanHistory());
 
   // Fetch user analytics summary
   const {
@@ -60,13 +65,6 @@ export default function DashboardPage() {
     queryFn: getUserAnalytics,
     staleTime: 60000, // 1 minute
   });
-
-  // Calculate click rate (unique visitors / total clicks) if data available
-  const clickRate = analytics
-    ? analytics.totalClicks > 0
-      ? ((analytics.uniqueVisitors / analytics.totalClicks) * 100).toFixed(1)
-      : '0.0'
-    : '0.0';
 
   // Announce dashboard loaded to screen readers
   useEffect(() => {
@@ -101,7 +99,7 @@ export default function DashboardPage() {
         <StatsCard
           title="Total Links"
           value={isLoading ? '-' : (analytics?.totalLinks ?? 0)}
-          changeLabel="all time"
+          changeLabel="in your account"
           icon={LinkIcon}
           iconColor="text-orange-600 dark:text-orange-400"
           iconBgColor="bg-orange-100 dark:bg-orange-950"
@@ -110,7 +108,7 @@ export default function DashboardPage() {
         <StatsCard
           title="Total Clicks"
           value={isLoading ? '-' : formatNumber(analytics?.totalClicks ?? 0)}
-          changeLabel="all time"
+          changeLabel={clicksPeriod}
           icon={MousePointerClick}
           iconColor="text-orange-600 dark:text-orange-400"
           iconBgColor="bg-orange-100 dark:bg-orange-950"
@@ -119,15 +117,21 @@ export default function DashboardPage() {
         <StatsCard
           title="Unique Visitors"
           value={isLoading ? '-' : formatNumber(analytics?.uniqueVisitors ?? 0)}
-          changeLabel="engagement rate"
+          changeLabel={clicksPeriod}
           icon={TrendingUp}
           iconColor="text-orange-600 dark:text-orange-400"
           iconBgColor="bg-orange-100 dark:bg-orange-950"
           delay={0.2}
         />
+        {/* Only clicks are counted, so there is no rate of clicks to show */}
         <StatsCard
-          title="Click Rate"
-          value={isLoading ? '-' : `${clickRate}%`}
+          title="Clicks per Visitor"
+          value={
+            isLoading
+              ? '-'
+              : clicksPerVisitor(analytics?.totalClicks ?? 0, analytics?.uniqueVisitors ?? 0)
+          }
+          changeLabel={clicksPeriod}
           icon={Globe}
           iconColor="text-orange-600 dark:text-orange-400"
           iconBgColor="bg-orange-100 dark:bg-orange-950"

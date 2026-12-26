@@ -20,6 +20,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   email_not_verified:
     'Your email address is not verified with the provider. Verify it there, then try again.',
   account_banned: BANNED,
+  registration_closed:
+    'Registration is closed at the moment, so no account could be created for you. If you already have an account, sign in with the email address or provider it was created with.',
   oauth_failed: FAILED,
 };
 

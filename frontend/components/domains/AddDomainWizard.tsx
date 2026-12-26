@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { useForm } from 'react-hook-form';
+import { useForm, useWatch } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import {
@@ -17,6 +17,8 @@ import { Label } from '@/components/ui/label';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { DNSConfigGuide } from './DNSConfigGuide';
 import { HttpFileGuide } from './HttpFileGuide';
+import { MetaTagGuide } from './MetaTagGuide';
+import { RequestRefusal } from '@/components/billing/PlanRefusalNotice';
 import { useAddDomain } from '@/hooks/useDomains';
 import type { Domain } from '@/lib/api/domains';
 import { ChevronLeft, ChevronRight, Globe, Shield, CheckCircle2 } from 'lucide-react';
@@ -30,7 +32,7 @@ const domainSchema = z.object({
       /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/i,
       'Invalid domain format'
     ),
-  verificationMethod: z.enum(['dns', 'http']),
+  verificationMethod: z.enum(['dns', 'http', 'meta']),
 });
 
 type DomainFormData = z.infer<typeof domainSchema>;
@@ -55,13 +57,15 @@ export function AddDomainWizard({ open, onOpenChange, onSuccess }: AddDomainWiza
     },
   });
 
+  const verificationMethod = useWatch({ control: form.control, name: 'verificationMethod' });
+
   const handleSubmit = async (data: DomainFormData) => {
     try {
       const domain = await addMutation.mutateAsync(data);
       setCreatedDomain(domain);
       setStep(3);
     } catch {
-      // useAddDomain has shown the server's message
+      // The refusal is shown above the buttons
     }
   };
 
@@ -69,6 +73,7 @@ export function AddDomainWizard({ open, onOpenChange, onSuccess }: AddDomainWiza
     setStep(1);
     setCreatedDomain(null);
     form.reset();
+    addMutation.reset();
     onOpenChange(false);
   };
 
@@ -181,9 +186,9 @@ export function AddDomainWizard({ open, onOpenChange, onSuccess }: AddDomainWiza
               <div className="rounded-lg border border-purple-500/20 bg-purple-500/5 p-6">
                 <h3 className="text-lg font-semibold mb-4">Choose Verification Method</h3>
                 <RadioGroup
-                  value={form.watch('verificationMethod')}
+                  value={verificationMethod}
                   onValueChange={(value) =>
-                    form.setValue('verificationMethod', value as 'dns' | 'http')
+                    form.setValue('verificationMethod', value as DomainFormData['verificationMethod'])
                   }
                   className="space-y-3"
                 >
@@ -211,14 +216,14 @@ export function AddDomainWizard({ open, onOpenChange, onSuccess }: AddDomainWiza
                     </div>
                   </div>
 
-                  <div className="flex items-start space-x-3 rounded-lg border p-4 hover:bg-accent transition-colors opacity-60">
-                    <RadioGroupItem value="meta" id="meta" disabled className="mt-1" />
+                  <div className="flex items-start space-x-3 rounded-lg border p-4 hover:bg-accent transition-colors">
+                    <RadioGroupItem value="meta" id="meta" className="mt-1" />
                     <div className="flex-1">
-                      <Label htmlFor="meta" className="text-base font-semibold cursor-not-allowed">
-                        Meta Tag (Coming Soon)
+                      <Label htmlFor="meta" className="text-base font-semibold cursor-pointer">
+                        Meta Tag
                       </Label>
                       <p className="text-sm text-muted-foreground mt-1">
-                        Add a meta tag to your website&apos;s homepage.
+                        Add a tag to the &lt;head&gt; of the home page that the domain serves.
                       </p>
                     </div>
                   </div>
@@ -237,6 +242,8 @@ export function AddDomainWizard({ open, onOpenChange, onSuccess }: AddDomainWiza
                 </div>
                 {createdDomain.verificationMethod === 'http' ? (
                   <HttpFileGuide domain={createdDomain} />
+                ) : createdDomain.verificationMethod === 'meta' ? (
+                  <MetaTagGuide domain={createdDomain} />
                 ) : (
                   <>
                     <p className="text-sm text-muted-foreground mb-4">
@@ -247,7 +254,7 @@ export function AddDomainWizard({ open, onOpenChange, onSuccess }: AddDomainWiza
                 )}
               </div>
 
-              {createdDomain.verificationMethod !== 'http' && (
+              {createdDomain.verificationMethod === 'dns' && (
                 <div className="rounded-lg border border-yellow-500/20 bg-yellow-500/5 p-4">
                   <p className="text-sm text-yellow-700 dark:text-yellow-300">
                     <strong>DNS Propagation:</strong> It may take up to 24-48 hours for DNS changes
@@ -255,8 +262,15 @@ export function AddDomainWizard({ open, onOpenChange, onSuccess }: AddDomainWiza
                   </p>
                 </div>
               )}
+
+              <p className="text-sm text-muted-foreground">
+                The domain is yours once it is verified. Until then it is not reserved: another
+                account can add the same name and verify it first, and your entry is then removed.
+              </p>
             </div>
           )}
+
+          <RequestRefusal error={addMutation.error} fallback="Failed to add domain" />
 
           {/* Actions */}
           <div className="flex justify-between pt-4">

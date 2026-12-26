@@ -9,43 +9,47 @@ import {
   QrCodeIcon,
   LinkIcon,
 } from '@heroicons/react/24/outline';
+import { PLANS, formatPlanLimit } from '@/lib/constants';
 
 interface Feature {
-  icon: React.ComponentType<{ className?: string }>;
+  icon: typeof BoltIcon;
   title: string;
   description: string;
 }
 
+const pro = PLANS.PRO.features;
+const business = PLANS.BUSINESS.features;
+
 const features: Feature[] = [
   {
     icon: BoltIcon,
-    title: 'Lightning Fast',
-    description: 'Create and share short links in milliseconds. Our globally distributed infrastructure ensures sub-100ms redirects worldwide.',
+    title: 'No Sign-up Needed',
+    description: 'Paste a long URL at the top of this page and get a short link and its QR code at once. An account is only needed to manage links and see their clicks.',
   },
   {
     icon: ChartBarIcon,
-    title: 'Powerful Analytics',
-    description: 'Track clicks, geographic data, devices, browsers, and referrers with real-time dashboards and exportable reports.',
+    title: 'Click Analytics',
+    description: 'See clicks over time, countries and cities, devices, browsers and referrers, for one link or the whole account. Watch clicks arrive live and export them as CSV or JSON.',
   },
   {
     icon: ShieldCheckIcon,
-    title: 'Enterprise Security',
-    description: 'Bank-grade encryption, DDoS protection, and 99.9% uptime SLA. Optional password protection and link expiration.',
+    title: 'Link Controls',
+    description: 'Give any link an expiry date or a maximum number of clicks, and switch it off and on whenever you like. Paid plans can also put a password on a link.',
   },
   {
     icon: GlobeAltIcon,
     title: 'Custom Domains',
-    description: 'Use your own domain for branded short links that build trust and increase click-through rates by up to 40%.',
+    description: `Connect your own domain and verify it with a DNS record or a file on its web server. Pro includes ${formatPlanLimit(pro.customDomains)} domain, Business ${formatPlanLimit(business.customDomains)}, and Enterprise has no limit.`,
   },
   {
     icon: QrCodeIcon,
-    title: 'Dynamic QR Codes',
-    description: 'Generate customizable QR codes automatically. Perfect for print materials, events, and offline-to-online campaigns.',
+    title: 'QR Codes',
+    description: 'Every short link has a QR code, on every plan. Download it as a PNG; in the dashboard you can also choose its size and colours.',
   },
   {
     icon: LinkIcon,
     title: 'Link Management',
-    description: 'Organize links with tags, edit destinations, set UTM parameters, and manage everything from a central dashboard.',
+    description: 'Custom slugs, titles and tags, search and filters, bulk delete, and CSV import and export keep a large collection of links in order.',
   },
 ];
 
@@ -74,7 +78,7 @@ export function Features() {
   return (
     <section className="relative py-24">
       {/* Background decoration */}
-      <div className="absolute inset-0 -z-10 overflow-hidden">
+      <div className="absolute inset-0 -z-10 overflow-hidden" aria-hidden="true">
         <div className="absolute left-1/2 top-0 h-[500px] w-[500px] -translate-x-1/2 rounded-full bg-gradient-to-b from-orange-500/5 to-transparent blur-3xl" />
       </div>
 
@@ -93,11 +97,11 @@ export function Features() {
           <h2 className="mb-6 text-4xl font-bold tracking-tight text-foreground sm:text-5xl">
             Everything you need to{' '}
             <span className="bg-gradient-to-r from-orange-500 to-amber-500 bg-clip-text text-transparent">
-              scale your links
+              manage your links
             </span>
           </h2>
           <p className="text-lg text-muted-foreground">
-            From startups to enterprises, ShortLinks provides the tools to create, manage, and analyze your links with precision.
+            Create short links, share them as QR codes, and see where their clicks come from.
           </p>
         </motion.div>
 
@@ -117,7 +121,10 @@ export function Features() {
             >
               {/* Icon */}
               <div className="mb-5 inline-flex h-14 w-14 items-center justify-center rounded-xl bg-gradient-to-br from-orange-500/10 to-amber-500/10 transition-all duration-300 group-hover:from-orange-500/20 group-hover:to-amber-500/20">
-                <feature.icon className="h-7 w-7 text-primary transition-transform duration-300 group-hover:scale-110" />
+                <feature.icon
+                  aria-hidden="true"
+                  className="h-7 w-7 text-primary transition-transform duration-300 group-hover:scale-110"
+                />
               </div>
 
               {/* Content */}

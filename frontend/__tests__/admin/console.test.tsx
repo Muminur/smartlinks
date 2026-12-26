@@ -13,12 +13,11 @@ import {
   formatMoney,
   toHttpUrl,
 } from '@/components/admin/format';
-import { parseConfigValue } from '@/components/admin/ConfigSection';
 import { api } from '@/lib/axios';
 import type {
   AuditLogEntry,
   BackupInfo,
-  SystemConfigEntry,
+  SettingEntry,
 } from '@/types/admin';
 import { visit } from './helpers/navigation';
 import {
@@ -272,6 +271,62 @@ describe('Refunds', () => {
   );
 });
 
+describe('Refunds that are refused', () => {
+  const payment = {
+    _id: 'e'.repeat(24),
+    userId: null,
+    planId: null,
+    transactionId: 'T-100',
+    amount: 19.99,
+    currency: 'USD',
+    status: 'completed',
+    paymentMethod: 'credit_card',
+    paymentGateway: '2checkout',
+  };
+
+  const refund = async () => {
+    visit('/admin/payments');
+    mocks.get.mockResolvedValue(page([payment]));
+    renderPage(<AdminPaymentsPage />);
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Refund T-100' })
+    );
+    const dialog = within(screen.getByRole('alertdialog'));
+    await userEvent.type(dialog.getByRole('textbox', { name: 'Reason' }), 'Duplicate');
+    await userEvent.type(dialog.getByRole('textbox', { name: /to confirm$/ }), 'T-100');
+    await userEvent.click(dialog.getByRole('button', { name: /^Refund/ }));
+    return dialog;
+  };
+
+  it('names the permission that is missing and offers no second try', async () => {
+    mocks.post.mockRejectedValue({
+      status: 403,
+      message: 'Access denied. Required permission: payments:refund',
+    });
+    const dialog = await refund();
+
+    const alert = await dialog.findByRole('alert');
+    expect(alert).toHaveTextContent('You do not have permission');
+    expect(alert).toHaveTextContent('payments:refund');
+    expect(dialog.getByRole('button', { name: /^Refund/ })).toBeDisabled();
+    expect(dialog.getByRole('button', { name: 'Close' })).toBeInTheDocument();
+  });
+
+  it('does not blame the payment gateway for maintenance mode', async () => {
+    mocks.post.mockRejectedValue({
+      status: 503,
+      code: 'MAINTENANCE_MODE',
+      message: 'The service is down for maintenance. Please try again in a few minutes.',
+    });
+    const dialog = await refund();
+
+    const alert = await dialog.findByRole('alert');
+    expect(alert).toHaveTextContent('Refunds are closed during maintenance');
+    expect(alert).toHaveTextContent('No money was moved');
+    expect(alert).not.toHaveTextContent('gateway is not configured');
+  });
+});
+
 describe('Tickets', () => {
   it('sends only what was changed', async () => {
     const id = 'f'.repeat(24);
@@ -455,12 +510,14 @@ describe('Audit log', () => {
 });
 
 describe('Settings and backups', () => {
-  const config: SystemConfigEntry = {
-    _id: '1',
-    key: 'max_links',
-    value: 5,
+  const config: SettingEntry = {
+    key: 'max_webhooks_per_user',
+    value: 10,
     type: 'number',
     category: 'limits',
+    applied: true,
+    defaultValue: 10,
+    isDefault: true,
   };
   const backup: BackupInfo = {
     backupId: 'backup_1767225600000_abc123',
@@ -476,60 +533,6 @@ describe('Settings and backups', () => {
       '/admin/config': ok({ configs: [config] }),
       '/admin/backups': ok({ backups: [backup] }),
     });
-  });
-
-  it('explains when changing a setting needs more permissions', async () => {
-    mocks.put.mockRejectedValue({
-      message: 'Access denied. Required permission: config:update',
-      status: 403,
-    });
-    renderPage(<AdminSettingsPage />);
-    await userEvent.click(
-      await screen.findByRole('button', { name: 'Change max_links' })
-    );
-    const value = screen.getByLabelText('New value');
-    await userEvent.clear(value);
-    expect(
-      screen.getByRole('button', { name: 'Change setting' })
-    ).toBeDisabled();
-    await userEvent.type(value, '10');
-    await userEvent.click(
-      screen.getByRole('button', { name: 'Change setting' })
-    );
-
-    expect(mocks.put).toHaveBeenCalledWith(
-      '/admin/config/max_links',
-      expect.objectContaining({ value: 10, type: 'number' })
-    );
-    expect(await screen.findByRole('alert')).toHaveTextContent('config:update');
-  });
-
-  it('says that settings are not in use yet', async () => {
-    renderPage(<AdminSettingsPage />);
-    expect(await screen.findByRole('note')).toHaveTextContent(
-      'the server does not use them yet'
-    );
-    await userEvent.click(
-      await screen.findByRole('button', { name: 'Change max_links' })
-    );
-    const dialog = screen.getByRole('alertdialog');
-    expect(dialog).toHaveTextContent('has no effect on the platform');
-    expect(dialog).not.toHaveTextContent('whole platform');
-  });
-
-  it('does not overwrite an existing setting when adding one', async () => {
-    renderPage(<AdminSettingsPage />);
-    await userEvent.click(
-      await screen.findByRole('button', { name: 'Add setting' })
-    );
-    const dialog = within(screen.getByRole('alertdialog'));
-    await userEvent.type(dialog.getByLabelText('Name'), 'max_links');
-    await userEvent.type(dialog.getByLabelText('New value'), 'x');
-    await userEvent.click(dialog.getByRole('button', { name: 'Add setting' }));
-    expect(await dialog.findByRole('alert')).toHaveTextContent(
-      'already exists'
-    );
-    expect(mocks.put).not.toHaveBeenCalled();
   });
 
   it('restores a backup after typing its ID and reports a partial restore', async () => {
@@ -575,7 +578,9 @@ describe('Settings and backups', () => {
           })
     );
     renderPage(<AdminSettingsPage />);
-    expect(await screen.findByText('max_links')).toBeInTheDocument();
+    expect(
+      await screen.findByRole('group', { name: 'Webhooks per account' })
+    ).toBeInTheDocument();
     await waitFor(() =>
       expect(screen.getByRole('alert')).toHaveTextContent('backup:create')
     );
@@ -598,12 +603,4 @@ describe('Formatting and parsing', () => {
     '',
     null,
   ])('does not link to %j', url => expect(toHttpUrl(url)).toBeNull());
-
-  it('parses settings strictly', () => {
-    expect(parseConfigValue('', 'string')).toEqual({ ok: true, value: '' });
-    expect(parseConfigValue(' ', 'number').ok).toBe(false);
-    expect(parseConfigValue('1e999', 'number').ok).toBe(false);
-    expect(parseConfigValue('3', 'json').ok).toBe(false);
-    expect(parseConfigValue('[1]', 'json')).toEqual({ ok: true, value: [1] });
-  });
 });

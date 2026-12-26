@@ -8,7 +8,6 @@ import { Badge } from '@/components/ui/badge';
 import type { Domain } from '@/lib/api/domains';
 import { Copy, Check, ExternalLink, CheckCircle2, AlertCircle } from 'lucide-react';
 import { toast } from 'sonner';
-import { cn } from '@/lib/utils';
 
 interface DNSConfigGuideProps {
   domain: Domain;
@@ -23,7 +22,7 @@ export function DNSConfigGuide({ domain }: DNSConfigGuideProps) {
       setCopiedValue(text);
       toast.success(`${label} copied to clipboard`);
       setTimeout(() => setCopiedValue(null), 2000);
-    } catch (error) {
+    } catch {
       toast.error('Failed to copy to clipboard');
     }
   };

@@ -1,7 +1,7 @@
 {
   "name": "Shortlinks - URL Shortener",
   "short_name": "Shortlinks",
-  "description": "Professional URL shortening service with analytics, custom domains, and team collaboration",
+  "description": "URL shortening with click analytics, QR codes and custom domains",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#ffffff",

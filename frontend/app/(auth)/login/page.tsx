@@ -14,6 +14,7 @@ import { authApi } from '@/lib/api/auth';
 import { OAUTH_RETURN_KEY, safeReturnPath } from '@/lib/utils/safe-redirect';
 import { useAuthStore } from '@/stores/auth-store';
 import { STORAGE_KEYS } from '@/lib/constants';
+import { useIsInMaintenance, useIsRegistrationOpen } from '@/stores/site-settings-store';
 
 /** Why the user was sent here (the `reason` query parameter) */
 const REASONS: Record<string, { variant: 'info' | 'success' | 'error'; text: string }> = {
@@ -39,6 +40,8 @@ function LoginContent() {
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const { setUser, setToken } = useAuthStore();
+  const inMaintenance = useIsInMaintenance();
+  const registrationOpen = useIsRegistrationOpen();
 
   // Only follow same-site paths, never a full or protocol-relative URL
   const redirectTo = safeReturnPath(searchParams.get('redirect'));
@@ -72,8 +75,14 @@ function LoginContent() {
         // Store token in localStorage for axios interceptor
         localStorage.setItem(STORAGE_KEYS.AUTH_TOKEN, response.data.accessToken);
 
-        // Redirect to dashboard or original destination
-        router.push(redirectTo);
+        // During maintenance only the admin console works: an administrator goes
+        // there instead of to the maintenance page. Otherwise the dashboard or
+        // the original destination.
+        const toConsole =
+          inMaintenance &&
+          response.data.user.role === 'admin' &&
+          !/^\/admin(\/|$)/.test(redirectTo);
+        router.push(toConsole ? '/admin' : redirectTo);
       } else {
         setError(response.error?.message || 'Login failed. Please try again.');
       }
@@ -110,6 +119,12 @@ function LoginContent() {
             Sign in to your account to continue
           </p>
         </div>
+
+        {inMaintenance && (
+          <Alert variant="warning" role="status" className="mb-6">
+            The service is down for maintenance. Only administrators can use it until it is over.
+          </Alert>
+        )}
 
         {verified === 'true' && (
           <Alert variant="success" className="mb-6">
@@ -245,13 +260,19 @@ function LoginContent() {
         </div>
 
         <p className="mt-8 text-center text-sm text-gray-600 dark:text-gray-400">
-          Don&apos;t have an account?{' '}
-          <Link
-            href="/register"
-            className="font-semibold text-orange-600 hover:text-orange-700 dark:text-orange-500 dark:hover:text-orange-400 transition-colors"
-          >
-            Sign up for free
-          </Link>
+          {registrationOpen ? (
+            <>
+              Don&apos;t have an account?{' '}
+              <Link
+                href="/register"
+                className="font-semibold text-orange-600 hover:text-orange-700 dark:text-orange-500 dark:hover:text-orange-400 transition-colors"
+              >
+                Sign up for free
+              </Link>
+            </>
+          ) : (
+            'Registration is closed at the moment. Existing accounts can sign in.'
+          )}
         </p>
       </div>
     </div>

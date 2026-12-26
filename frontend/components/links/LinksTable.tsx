@@ -42,6 +42,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { formatNumber, formatRelativeTime, truncate, copyToClipboard } from '@/lib/utils';
+import { customDomainOf, shortUrlOf } from '@/lib/link-url';
 import type { Link } from '@/types';
 import { toast } from 'sonner';
 
@@ -95,8 +96,7 @@ export function LinksTable({
   };
 
   const handleCopyUrl = async (link: Link) => {
-    const url = `${baseUrl}/${link.slug}`;
-    const success = await copyToClipboard(url);
+    const success = await copyToClipboard(shortUrlOf(link, baseUrl));
     if (success) {
       setCopiedId(link._id);
       toast.success('Link copied!');
@@ -199,7 +199,7 @@ export function LinksTable({
                 </code>
               </TooltipTrigger>
               <TooltipContent>
-                <p>{`${baseUrl}/${link.slug}`}</p>
+                <p>{shortUrlOf(link, baseUrl)}</p>
               </TooltipContent>
             </Tooltip>
           </TooltipProvider>
@@ -207,7 +207,8 @@ export function LinksTable({
             variant="ghost"
             size="sm"
             onClick={() => handleCopyUrl(link)}
-            className="h-8 w-8 p-0 opacity-0 group-hover:opacity-100 transition-opacity"
+            aria-label={`Copy ${shortUrlOf(link, baseUrl)}`}
+            className="h-8 w-8 p-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity"
           >
             {copiedId === link._id ? (
               <Check className="h-4 w-4 text-green-500" />
@@ -219,6 +220,11 @@ export function LinksTable({
             <Lock className="h-3 w-3 text-muted-foreground" />
           )}
         </div>
+        {customDomainOf(link, baseUrl) && (
+          <p className="mt-1 max-w-[14rem] truncate text-xs text-muted-foreground">
+            {customDomainOf(link, baseUrl)}
+          </p>
+        )}
       </TableCell>
 
       {/* Original URL */}

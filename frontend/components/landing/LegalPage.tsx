@@ -1,9 +1,11 @@
 import Link from 'next/link';
 import { APP_NAME } from '@/lib/constants';
+import { AnnouncementBanner } from '@/components/sitewide/AnnouncementBanner';
 
 export function LegalPage({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div className="min-h-screen bg-background">
+      <AnnouncementBanner />
       <main id="main-content" className="mx-auto max-w-2xl px-4 py-12 sm:px-6">
         <Link href="/" className="text-sm font-medium text-primary hover:underline">
           ← {APP_NAME} home

@@ -1,10 +1,13 @@
 import api from './axios';
+import { retentionOf, type AnalyticsRetention } from './analytics-retention';
 
 export interface DownloadResult {
   /** The server left records out because of its export cap */
   truncated: boolean;
   total?: number;
   limit?: number;
+  /** For analytics: the history of the plan, and whether the file starts later than asked for */
+  retention?: AnalyticsRetention | null;
 }
 
 /**
@@ -40,6 +43,7 @@ export async function downloadFile(
     truncated: header('x-export-truncated') === 'true',
     total: count('x-total-count'),
     limit: count('x-export-limit'),
+    retention: retentionOf(response),
   };
 }
 

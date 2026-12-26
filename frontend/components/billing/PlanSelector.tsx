@@ -73,7 +73,7 @@ export function PlanSelector({
               </CardHeader>
               <CardContent className="flex-1">
                 <ul className="space-y-2 text-sm" aria-label={`${plan.name} features`}>
-                  {listFeatures(plan.features).map(({ key, label, value, included }) => {
+                  {listFeatures(plan).map(({ key, label, value, included }) => {
                     const Icon = included ? Check : Minus;
                     return (
                       <li

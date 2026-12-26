@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useUIStore } from '@/stores/ui-store';
 import { useAuthStore } from '@/stores/auth-store';
+import { useIsRegistrationOpen } from '@/stores/site-settings-store';
 import {
   SunIcon,
   MoonIcon,
@@ -15,7 +16,7 @@ import {
 const navLinks = [
   { href: '/#features', label: 'Features' },
   { href: '/#pricing', label: 'Pricing' },
-  { href: '/#testimonials', label: 'Testimonials' },
+  { href: '/#how-it-works', label: 'How it works' },
   { href: '/#faq', label: 'FAQ' },
 ];
 
@@ -26,6 +27,7 @@ export function Header() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const { theme, setTheme } = useUIStore();
   const { isAuthenticated } = useAuthStore();
+  const registrationOpen = useIsRegistrationOpen();
   // False while server rendering and hydrating, true afterwards
   const mounted = useSyncExternalStore(subscribeNever, () => true, () => false);
 
@@ -108,12 +110,14 @@ export function Header() {
                 >
                   Log in
                 </Link>
-                <Link
-                  href="/register"
-                  className="rounded-xl bg-gradient-to-r from-orange-500 to-orange-600 px-5 py-2.5 text-sm font-bold text-white shadow-lg shadow-orange-500/25 transition-all hover:shadow-xl hover:shadow-orange-500/30"
-                >
-                  Get Started Free
-                </Link>
+                {registrationOpen && (
+                  <Link
+                    href="/register"
+                    className="rounded-xl bg-gradient-to-r from-orange-500 to-orange-600 px-5 py-2.5 text-sm font-bold text-white shadow-lg shadow-orange-500/25 transition-all hover:shadow-xl hover:shadow-orange-500/30"
+                  >
+                    Get Started Free
+                  </Link>
+                )}
               </>
             )}
           </div>
@@ -190,13 +194,15 @@ export function Header() {
                     >
                       Log in
                     </Link>
-                    <Link
-                      href="/register"
-                      onClick={() => setIsMobileMenuOpen(false)}
-                      className="rounded-xl bg-gradient-to-r from-orange-500 to-orange-600 px-4 py-3 text-center text-sm font-bold text-white shadow-lg shadow-orange-500/25"
-                    >
-                      Get Started Free
-                    </Link>
+                    {registrationOpen && (
+                      <Link
+                        href="/register"
+                        onClick={() => setIsMobileMenuOpen(false)}
+                        className="rounded-xl bg-gradient-to-r from-orange-500 to-orange-600 px-4 py-3 text-center text-sm font-bold text-white shadow-lg shadow-orange-500/25"
+                      >
+                        Get Started Free
+                      </Link>
+                    )}
                   </>
                 )}
               </div>

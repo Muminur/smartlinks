@@ -40,7 +40,6 @@ function generateBreadcrumbs(pathname: string): BreadcrumbItem[] {
     const labelMap: Record<string, string> = {
       'My-Links': 'My Links',
       'Qr-Codes': 'QR Codes',
-      'Api-Keys': 'API Keys',
     };
 
     const formattedSegment = segment

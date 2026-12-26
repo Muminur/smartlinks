@@ -18,7 +18,7 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "ShortLinks - Professional URL Shortener with Analytics",
-  description: "Create short links with advanced analytics. Track clicks, understand your audience, and grow your business. Free plan available with 50 links. Custom domains, QR codes, and powerful insights.",
+  description: "Create short links with click analytics and QR codes. The Free plan includes 50 active links and 1,000 tracked clicks per month; paid plans add custom domains and password-protected links.",
   keywords: ["url shortener", "link shortener", "short links", "analytics", "qr code", "custom domain", "link tracking", "marketing tools"],
   authors: [{ name: "ShortLinks" }],
   creator: "ShortLinks",
@@ -32,7 +32,7 @@ export const metadata: Metadata = {
   },
   openGraph: {
     title: "ShortLinks - Professional URL Shortener with Analytics",
-    description: "Create short links with advanced analytics. Track clicks, understand your audience, and grow your business.",
+    description: "Create short links with click analytics, QR codes and custom domains.",
     url: process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000',
     siteName: "ShortLinks",
     locale: "en_US",
@@ -41,7 +41,7 @@ export const metadata: Metadata = {
   twitter: {
     card: "summary_large_image",
     title: "ShortLinks - Professional URL Shortener with Analytics",
-    description: "Create short links with advanced analytics. Track clicks, understand your audience, and grow your business.",
+    description: "Create short links with click analytics, QR codes and custom domains.",
   },
   robots: {
     index: true,
